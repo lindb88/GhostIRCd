@@ -1,0 +1,44 @@
+#!/bin/sh
+
+# PROVIDE: ghostircd
+# REQUIRE: LOGIN NETWORKING
+# KEYWORD: shutdown
+#
+# Install as /usr/local/etc/rc.d/ghostircd and add to /etc/rc.conf:
+#
+#   ghostircd_enable="YES"
+#   ghostircd_config="/usr/local/etc/ghostircd/ghostircd.conf"  # optional
+#   ghostircd_runas="ghostircd"                                  # optional
+#
+# Logs go to syslog with the tag "ghostircd".
+# "service ghostircd reload" reloads the TLS certificate and the MOTD.
+
+. /etc/rc.subr
+
+name="ghostircd"
+rcvar="ghostircd_enable"
+
+load_rc_config $name
+
+: ${ghostircd_enable:="NO"}
+: ${ghostircd_runas:="ghostircd"}
+: ${ghostircd_config:="/usr/local/etc/ghostircd/ghostircd.conf"}
+
+pidfile="/var/run/${name}.pid"
+procname="/usr/local/bin/ghostircd"
+command="/usr/sbin/daemon"
+command_args="-S -T ${name} -p ${pidfile} -u ${ghostircd_runas} ${procname} -config ${ghostircd_config}"
+# daemon(8) drops privileges itself; the setting is not called
+# ghostircd_user because rc.subr would then run daemon(8) through su.
+
+extra_commands="reload configtest"
+configtest_cmd="ghostircd_configtest"
+start_precmd="ghostircd_configtest"
+sig_reload="HUP"
+
+ghostircd_configtest()
+{
+	su -m "${ghostircd_runas}" -c "${procname} -t -config ${ghostircd_config}"
+}
+
+run_rc_command "$1"

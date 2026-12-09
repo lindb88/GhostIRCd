@@ -1,0 +1,414 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/lindb88/GhostIRCd/internal/irc"
+)
+
+const (
+	maxTagBytes         = 8191 // IRCv3 tags section, including '@' and the space
+	maxBodyBytes        = 512  // the rest of the line, including CR LF
+	handshakeTimeout    = 15 * time.Second
+	dnsTimeout          = 5 * time.Second
+	registrationTimeout = 60 * time.Second
+	writeTimeout        = 30 * time.Second
+	userLen             = 10
+	realnameLen         = 50
+	hostLen             = 63
+
+	// Flood control in the ircu style: each command adds two seconds (and
+	// one more per 120 bytes) to the client's lag; while the lag is more
+	// than ten seconds ahead of the clock, input waits. Input that piles up
+	// past RecvQ bytes meanwhile ends the connection with "Excess Flood".
+	lagPerCommand = 2 * time.Second
+	lagBurst      = 10 * time.Second
+)
+
+type inLine struct {
+	text    string
+	tooLong bool
+}
+
+// Client is one connection. Fields marked "client goroutine" are only
+// changed by the client's own goroutine; where other goroutines read
+// them, they are changed while holding Server.mu.
+type Client struct {
+	s         *Server
+	conn      net.Conn
+	ip        string
+	host      string
+	secure    bool
+	tlsState  tls.ConnectionState
+	certFP    string
+	connected time.Time
+
+	// client goroutine; nick, registered and invisible are changed under Server.mu
+	nick           string
+	user           string
+	realname       string
+	registered     bool
+	invisible      bool
+	wallops        bool
+	capNegotiating bool
+	lastActive     time.Time
+	pingSent       bool
+	lag            time.Time
+
+	recvBytes atomic.Int64
+
+	sendMu    sync.Mutex
+	sendQ     [][]byte
+	sendBytes int
+	wake      chan struct{}
+
+	done       chan struct{} // closed when the client is to go
+	quitOnce   sync.Once
+	quitReason string
+	final      chan struct{} // closed when the ERROR line is queued
+	writerDone chan struct{}
+}
+
+func newClient(s *Server, conn net.Conn, ip string, secure bool) *Client {
+	now := time.Now()
+	return &Client{
+		s:          s,
+		conn:       conn,
+		ip:         ip,
+		host:       displayIP(ip),
+		secure:     secure,
+		connected:  now,
+		lastActive: now,
+		wake:       make(chan struct{}, 1),
+		done:       make(chan struct{}),
+		final:      make(chan struct{}),
+		writerDone: make(chan struct{}),
+	}
+}
+
+// displayIP makes an address safe to show as a host: an IPv6 address
+// starting with ':' would be read as the start of a trailing parameter.
+func displayIP(ip string) string {
+	if strings.HasPrefix(ip, ":") {
+		return "0" + ip
+	}
+	return ip
+}
+
+// quit marks the client to be disconnected with reason. It may be called
+// from any goroutine; only the first reason counts.
+func (c *Client) quit(reason string) {
+	c.quitOnce.Do(func() {
+		c.quitReason = reason
+		close(c.done)
+	})
+}
+
+func (c *Client) run() {
+	writerStarted := false
+	defer func() {
+		c.quit("Connection closed")
+		if writerStarted {
+			nick := c.nick
+			if nick == "" {
+				nick = "*"
+			}
+			line := fmt.Sprintf("ERROR :Closing Link: %s[%s] (%s)\r\n", nick, c.host, c.quitReason)
+			c.sendMu.Lock()
+			if c.sendBytes > c.s.cfg.SendQ {
+				c.sendQ = nil
+			}
+			c.sendQ = append(c.sendQ, []byte(line))
+			c.sendMu.Unlock()
+			close(c.final)
+			<-c.writerDone
+		}
+		c.conn.Close()
+		c.s.removeClient(c)
+		c.s.log.Printf("disconnected %s (%s): %s", c.describe(), c.ip, c.quitReason)
+	}()
+
+	if tc, ok := c.conn.(*tls.Conn); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+		err := tc.HandshakeContext(ctx)
+		cancel()
+		if err != nil {
+			c.quit("TLS handshake failed")
+			return
+		}
+		c.tlsState = tc.ConnectionState()
+		if certs := c.tlsState.PeerCertificates; len(certs) > 0 {
+			sum := sha256.Sum256(certs[0].Raw)
+			c.certFP = hex.EncodeToString(sum[:])
+		}
+	}
+
+	go c.writer()
+	writerStarted = true
+
+	if c.s.cfg.ResolveHostnames {
+		c.notice("AUTH", "*** Looking up your hostname")
+		if host, ok := c.lookupHost(); ok {
+			c.host = host
+			c.notice("AUTH", "*** Found your hostname")
+		} else {
+			c.notice("AUTH", "*** Couldn't look up your hostname")
+		}
+	}
+
+	lines := make(chan inLine, 256)
+	go c.reader(lines)
+
+	interval := c.s.cfg.PingInterval
+	ticker := time.NewTicker(min(max(interval/4, 100*time.Millisecond), 5*time.Second))
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.done:
+			return
+		default:
+		}
+		select {
+		case in, ok := <-lines:
+			if !ok {
+				return // the reader has called quit
+			}
+			c.lastActive = time.Now()
+			c.pingSent = false
+			if !c.floodWait(len(in.text)) {
+				return
+			}
+			c.recvBytes.Add(-int64(len(in.text)))
+			if in.tooLong {
+				c.numeric(irc.ERR_INPUTTOOLONG, "Input line was too long")
+				continue
+			}
+			c.handleLine(in.text)
+		case now := <-ticker.C:
+			c.checkTimeouts(now, interval)
+		case <-c.s.quit:
+			c.quit(c.s.shutdownReason)
+		case <-c.done:
+			return
+		}
+	}
+}
+
+// floodWait applies the ircu-style lag before a command is handled. It
+// returns false if the client went away while waiting.
+func (c *Client) floodWait(n int) bool {
+	now := time.Now()
+	if c.lag.Before(now) {
+		c.lag = now
+	}
+	wait := c.lag.Sub(now) - lagBurst
+	c.lag = c.lag.Add(lagPerCommand + time.Duration(n/120)*time.Second)
+	if wait <= 0 {
+		return true
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-c.done:
+		return false
+	}
+}
+
+func (c *Client) checkTimeouts(now time.Time, interval time.Duration) {
+	if !c.registered {
+		if now.Sub(c.connected) > registrationTimeout {
+			c.quit("Registration timeout")
+		}
+		return
+	}
+	idle := now.Sub(c.lastActive)
+	switch {
+	case c.pingSent && idle > 2*interval:
+		c.quit(fmt.Sprintf("Ping timeout: %d seconds", int(idle.Seconds())))
+	case !c.pingSent && idle > interval:
+		c.sendLine("PING :" + c.s.cfg.ServerName)
+		c.pingSent = true
+	}
+}
+
+func (c *Client) reader(lines chan<- inLine) {
+	defer close(lines)
+	r := bufio.NewReaderSize(c.conn, maxTagBytes+maxBodyBytes)
+	limit := int64(c.s.cfg.RecvQ)
+	for {
+		raw, err := r.ReadSlice('\n')
+		in := inLine{}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = r.ReadSlice('\n')
+			}
+			in.tooLong = true
+		} else {
+			in.text = strings.TrimRight(string(raw), "\r\n")
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				c.quit("Connection closed")
+			} else {
+				c.quit("Read error")
+			}
+			return
+		}
+		if in.text == "" && !in.tooLong {
+			continue
+		}
+		if c.recvBytes.Add(int64(len(in.text))) > limit {
+			c.quit("Excess Flood")
+			return
+		}
+		select {
+		case lines <- in:
+		case <-c.done:
+			return
+		default:
+			c.quit("Excess Flood")
+			return
+		}
+	}
+}
+
+func (c *Client) writer() {
+	defer close(c.writerDone)
+	for {
+		select {
+		case <-c.wake:
+			if err := c.flush(writeTimeout); err != nil {
+				c.quit("Write error")
+			}
+		case <-c.final:
+			c.flush(2 * time.Second)
+			return
+		}
+	}
+}
+
+func (c *Client) flush(timeout time.Duration) error {
+	c.sendMu.Lock()
+	bufs := c.sendQ
+	c.sendQ, c.sendBytes = nil, 0
+	c.sendMu.Unlock()
+	if len(bufs) == 0 {
+		return nil
+	}
+	c.conn.SetWriteDeadline(time.Now().Add(timeout))
+	nb := net.Buffers(bufs)
+	_, err := nb.WriteTo(c.conn)
+	return err
+}
+
+// sendLine queues one line, without CR LF, for the client.
+func (c *Client) sendLine(line string) {
+	select {
+	case <-c.done:
+		return
+	default:
+	}
+	if len(line) > maxBodyBytes-2 {
+		line = line[:maxBodyBytes-2]
+	}
+	b := make([]byte, 0, len(line)+2)
+	b = append(append(b, line...), '\r', '\n')
+	c.sendMu.Lock()
+	if c.sendBytes+len(b) > c.s.cfg.SendQ {
+		c.sendMu.Unlock()
+		c.quit("Max sendQ exceeded")
+		return
+	}
+	c.sendQ = append(c.sendQ, b)
+	c.sendBytes += len(b)
+	c.sendMu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) send(m irc.Message) { c.sendLine(m.String()) }
+
+// numeric sends a numeric reply addressed to the client.
+func (c *Client) numeric(code string, params ...string) {
+	target := c.nick
+	if target == "" {
+		target = "*"
+	}
+	c.send(irc.Message{
+		Source:  c.s.cfg.ServerName,
+		Command: code,
+		Params:  append([]string{target}, params...),
+	})
+}
+
+func (c *Client) notice(target, text string) {
+	c.send(irc.Message{Source: c.s.cfg.ServerName, Command: "NOTICE", Params: []string{target, text}})
+}
+
+func (c *Client) prefix() string { return c.nick + "!" + c.user + "@" + c.host }
+
+func (c *Client) describe() string {
+	if c.registered {
+		return c.prefix()
+	}
+	if c.nick != "" {
+		return c.nick
+	}
+	return "unregistered"
+}
+
+// lookupHost finds the client's host name by reverse DNS, and accepts it
+// only if it resolves back to the client's address.
+func (c *Client) lookupHost() (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
+	defer cancel()
+	names, err := net.DefaultResolver.LookupAddr(ctx, c.ip)
+	if err != nil || len(names) == 0 {
+		return "", false
+	}
+	name := strings.TrimSuffix(names[0], ".")
+	if !validHostname(name) {
+		return "", false
+	}
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, name)
+	if err != nil {
+		return "", false
+	}
+	ip := net.ParseIP(c.ip)
+	for _, a := range addrs {
+		if a.IP.Equal(ip) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func validHostname(h string) bool {
+	if h == "" || len(h) > hostLen || h[0] == '.' || h[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(h); i++ {
+		ch := h[i]
+		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '.' || ch == '-') {
+			return false
+		}
+	}
+	return true
+}

@@ -1,0 +1,107 @@
+package irc
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestParse(t *testing.T) {
+	tests := []struct {
+		line string
+		want Message
+	}{
+		{"PING :irc.example.net", Message{Command: "PING", Params: []string{"irc.example.net"}}},
+		{"nick Alice", Message{Command: "NICK", Params: []string{"Alice"}}},
+		{"USER al 0 * :Alice Liddell\r\n", Message{Command: "USER", Params: []string{"al", "0", "*", "Alice Liddell"}}},
+		{":Alice!al@host PRIVMSG #test :hi :) there", Message{Source: "Alice!al@host", Command: "PRIVMSG", Params: []string{"#test", "hi :) there"}}},
+		{"PRIVMSG  #a   b", Message{Command: "PRIVMSG", Params: []string{"#a", "b"}}},
+		{"PRIVMSG #a :", Message{Command: "PRIVMSG", Params: []string{"#a", ""}}},
+		{"@id=1;msg=a\\sb\\:c\\\\;flag :srv NOTICE * :x", Message{
+			Tags:    map[string]string{"id": "1", "msg": "a b;c\\", "flag": ""},
+			Source:  "srv",
+			Command: "NOTICE",
+			Params:  []string{"*", "x"},
+		}},
+	}
+	for _, tt := range tests {
+		got, err := Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("Parse(%q) = %#v, want %#v", tt.line, got, tt.want)
+		}
+	}
+}
+
+func TestParseEmpty(t *testing.T) {
+	for _, line := range []string{"", "   ", ":source", ":source ", "@a=b", ":only :trailing"} {
+		if _, err := Parse(line); err == nil {
+			t.Errorf("Parse(%q) gave no error", line)
+		}
+	}
+}
+
+func TestStringRoundTrip(t *testing.T) {
+	for _, line := range []string{
+		":irc.example.net 001 Alice :Welcome to the GhostNet IRC Network, Alice!~al@host",
+		"PING :irc.example.net",
+		":srv CAP * LS :",
+		"@a=x\\sy;b :srv NOTICE Alice ::)",
+		"NICK Bob",
+	} {
+		m, err := Parse(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := m.String(); got != line && got != "PING irc.example.net" {
+			t.Errorf("round trip %q gave %q", line, got)
+		}
+	}
+}
+
+func TestFold(t *testing.T) {
+	if got := Fold("Bob[Away]\\~"); got != "bob{away}|^" {
+		t.Errorf("Fold = %q", got)
+	}
+	if !Equal("Bob[x]", "BOB{X}") || Equal("bob", "rob") {
+		t.Error("Equal is wrong")
+	}
+}
+
+func TestMatch(t *testing.T) {
+	tests := []struct {
+		pattern, s string
+		want       bool
+	}{
+		{"*", "", true},
+		{"*!*@*", "Alice!al@host.example", true},
+		{"*!*@*.example", "Alice!al@host.example", true},
+		{"*!*@*.EXAMPLE", "alice!al@host.example", true},
+		{"a?ice!*", "Alice!x@y", true},
+		{"bob[x]*", "BOB{X}!a@b", true},
+		{"*!*@*.net", "Alice!al@host.example", false},
+		{"a*b*c", "aXXbYYc", true},
+		{"a*b*c", "aXXbYY", false},
+		{"?", "", false},
+	}
+	for _, tt := range tests {
+		if got := Match(tt.pattern, tt.s); got != tt.want {
+			t.Errorf("Match(%q, %q) = %v", tt.pattern, tt.s, got)
+		}
+	}
+}
+
+func TestValidNick(t *testing.T) {
+	for _, n := range []string{"Alice", "[x]", "`a", "a-1", "_", "abcdefghijklmno"} {
+		if !ValidNick(n, 15) {
+			t.Errorf("ValidNick(%q) = false", n)
+		}
+	}
+	for _, n := range []string{"", "1abc", "-a", "a b", "a!b", "a@b", "#chan", "abcdefghijklmnop", "ä"} {
+		if ValidNick(n, 15) {
+			t.Errorf("ValidNick(%q) = true", n)
+		}
+	}
+}

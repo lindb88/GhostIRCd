@@ -1,0 +1,25 @@
+#!/bin/ksh
+#
+# Install as /etc/rc.d/ghostircd, then:
+#
+#   rcctl enable ghostircd
+#   rcctl start ghostircd
+#   rcctl reload ghostircd     # reloads the TLS certificate and the MOTD
+#
+# The user is created with:
+#   useradd -s /sbin/nologin -d /var/empty -L daemon _ghostircd
+
+daemon="/usr/local/bin/ghostircd"
+daemon_flags="-config /etc/ghostircd/ghostircd.conf"
+daemon_user="_ghostircd"
+daemon_logger="daemon.info"
+
+. /etc/rc.d/rc.subr
+
+rc_bg=YES
+
+rc_pre() {
+	${daemon} -t ${daemon_flags} >/dev/null
+}
+
+rc_cmd $1

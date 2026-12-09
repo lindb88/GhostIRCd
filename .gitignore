@@ -1,0 +1,5 @@
+/ghostircd
+/dist/
+*.pem
+/ghostircd.conf
+/motd.txt

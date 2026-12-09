@@ -1,0 +1,48 @@
+# GhostIRCd configuration
+#
+# One setting per line: a name, then its value. Lines starting with '#' are
+# comments. Relative paths are read from the directory this file is in.
+# Check the file with:  ghostircd -t -config /path/to/ghostircd.conf
+
+# The server's own name, shown to clients. It must look like a host name.
+name            irc.example.net
+network         GhostNet
+description     GhostIRCd server
+
+# Message of the day (optional). Reloaded on SIGHUP.
+motd            motd.txt
+
+# Addresses to listen on. List IPv4 and IPv6 separately: an IPv6 listener
+# only takes IPv6, which works the same on Linux and on the BSDs (OpenBSD
+# has no dual-stack sockets at all). Use a specific address to listen on
+# one interface only.
+listen          0.0.0.0:6667
+listen          [::]:6667
+
+# TLS listeners need a certificate and its key, in PEM format. The
+# certificate file may hold the whole chain. Both are reloaded on SIGHUP,
+# so a renewed certificate (e.g. from Let's Encrypt) takes effect without
+# a restart.
+listen-tls      0.0.0.0:6697
+listen-tls      [::]:6697
+tls-cert        tls/fullchain.pem
+tls-key         tls/privkey.pem
+
+# Connections allowed from one IP address (QuakeNet allows 5). 0 = no limit.
+max-per-ip      5
+
+# Send a PING after this long without input; disconnect after twice as long.
+ping-interval   120s
+
+# Look up client host names by reverse DNS (confirmed by a forward lookup).
+resolve-hostnames yes
+
+# Longest nick, 9 to 30 (QuakeNet uses 15).
+nicklen         15
+
+# Bytes the server may queue for a slow client before dropping it.
+sendq           40000
+
+# Bytes of a client's input that may wait for flood control before the
+# client is dropped with "Excess Flood".
+recvq           2048

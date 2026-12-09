@@ -1,0 +1,33 @@
+[Unit]
+Description=GhostIRCd IRC server
+Documentation=https://github.com/lindb88/GhostIRCd
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ghostircd
+Group=ghostircd
+ExecStartPre=/usr/local/bin/ghostircd -t -config /etc/ghostircd/ghostircd.conf
+ExecStart=/usr/local/bin/ghostircd -config /etc/ghostircd/ghostircd.conf
+# Reloads the TLS certificate and the MOTD.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Only needed to listen on ports below 1024:
+#AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

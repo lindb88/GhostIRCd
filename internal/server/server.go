@@ -1,0 +1,315 @@
+// Package server is the GhostIRCd client server: listeners, connections and
+// the commands clients send.
+package server
+
+import (
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/lindb88/GhostIRCd/internal/config"
+	"github.com/lindb88/GhostIRCd/internal/irc"
+)
+
+type listener struct {
+	ln  net.Listener
+	tls bool
+}
+
+// Server is a running IRC server.
+type Server struct {
+	cfg     *config.Config
+	log     *log.Logger
+	created time.Time
+
+	cert atomic.Pointer[tls.Certificate]
+	motd atomic.Pointer[[]string]
+
+	mu        sync.Mutex
+	clients   map[*Client]struct{}
+	nicks     map[string]*Client // by folded nick
+	perIP     map[string]int
+	users     int // registered clients
+	invisible int
+	maxUsers  int
+
+	listeners      []listener
+	quit           chan struct{}
+	quitOnce       sync.Once
+	shutdownReason string
+	wg             sync.WaitGroup
+}
+
+// New makes a server from cfg and loads its TLS certificate and MOTD.
+func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
+	if logger == nil {
+		logger = log.New(os.Stderr, "", log.LstdFlags)
+	}
+	s := &Server{
+		cfg:     cfg,
+		log:     logger,
+		created: time.Now(),
+		clients: make(map[*Client]struct{}),
+		nicks:   make(map[string]*Client),
+		perIP:   make(map[string]int),
+		quit:    make(chan struct{}),
+	}
+	if err := s.Reload(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Reload reads the TLS certificate and the MOTD again. New TLS connections
+// use the new certificate; existing ones keep theirs.
+func (s *Server) Reload() error {
+	if s.cfg.HasTLS() {
+		cert, err := tls.LoadX509KeyPair(s.cfg.TLSCert, s.cfg.TLSKey)
+		if err != nil {
+			return fmt.Errorf("loading TLS certificate: %w", err)
+		}
+		s.cert.Store(&cert)
+	}
+	motd, err := loadMOTD(s.cfg.MOTDFile)
+	if err != nil {
+		return err
+	}
+	s.motd.Store(&motd)
+	return nil
+}
+
+func loadMOTD(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading MOTD: %w", err)
+	}
+	text := strings.TrimRight(strings.ReplaceAll(string(data), "\r", ""), "\n")
+	if text == "" {
+		return nil, nil
+	}
+	return strings.Split(text, "\n"), nil
+}
+
+func (s *Server) tlsConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return s.cert.Load(), nil
+		},
+		// Ask for, but do not require, a client certificate, so its
+		// fingerprint is known (for services and SASL EXTERNAL later).
+		ClientAuth: tls.RequestClientCert,
+	}
+}
+
+// Start opens every listener and starts accepting connections. If one
+// listener fails, the ones already open are closed again.
+func (s *Server) Start() error {
+	for _, l := range s.cfg.Listeners {
+		ln, err := net.Listen(l.Network(), l.Address)
+		if err != nil {
+			for _, open := range s.listeners {
+				open.ln.Close()
+			}
+			s.listeners = nil
+			return fmt.Errorf("listen on %s: %w", l.Address, err)
+		}
+		kind := "plain"
+		if l.TLS {
+			ln = tls.NewListener(ln, s.tlsConfig())
+			kind = "TLS"
+		}
+		s.listeners = append(s.listeners, listener{ln: ln, tls: l.TLS})
+		s.log.Printf("listening on %s (%s)", ln.Addr(), kind)
+	}
+	for _, l := range s.listeners {
+		s.wg.Add(1)
+		go s.acceptLoop(l)
+	}
+	return nil
+}
+
+// Addrs returns the addresses being listened on, in config order.
+func (s *Server) Addrs() []net.Addr {
+	addrs := make([]net.Addr, len(s.listeners))
+	for i, l := range s.listeners {
+		addrs[i] = l.ln.Addr()
+	}
+	return addrs
+}
+
+func (s *Server) acceptLoop(l listener) {
+	defer s.wg.Done()
+	var delay time.Duration
+	for {
+		conn, err := l.ln.Accept()
+		if err != nil {
+			select {
+			case <-s.quit:
+				return
+			default:
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			// Out of file descriptors and similar: back off and retry.
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			s.log.Printf("accept on %s: %v; retrying in %v", l.ln.Addr(), err, delay)
+			time.Sleep(delay)
+			continue
+		}
+		delay = 0
+		s.addConn(conn, l.tls)
+	}
+}
+
+func (s *Server) addConn(conn net.Conn, secure bool) {
+	ip := remoteIP(conn)
+	s.mu.Lock()
+	select {
+	case <-s.quit:
+		s.mu.Unlock()
+		conn.Close()
+		return
+	default:
+	}
+	if s.cfg.MaxPerIP > 0 && s.perIP[ip] >= s.cfg.MaxPerIP {
+		s.mu.Unlock()
+		s.log.Printf("refused %s: too many connections", ip)
+		go func() {
+			conn.SetDeadline(time.Now().Add(5 * time.Second))
+			fmt.Fprintf(conn, "ERROR :Closing Link: [%s] (Too many connections from your host)\r\n", ip)
+			conn.Close()
+		}()
+		return
+	}
+	s.perIP[ip]++
+	c := newClient(s, conn, ip, secure)
+	s.clients[c] = struct{}{}
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	go func() {
+		defer s.wg.Done()
+		c.run()
+	}()
+}
+
+// Shutdown stops accepting connections, disconnects every client with
+// reason, and waits up to ten seconds for them to go.
+func (s *Server) Shutdown(reason string) {
+	s.quitOnce.Do(func() {
+		s.mu.Lock()
+		s.shutdownReason = reason
+		close(s.quit)
+		s.mu.Unlock()
+		for _, l := range s.listeners {
+			l.ln.Close()
+		}
+	})
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		s.log.Print("timed out waiting for clients to disconnect")
+	}
+}
+
+// changeNick gives nick to c. It fails if another client has it.
+func (s *Server) changeNick(c *Client, nick string) (old string, ok bool) {
+	key := irc.Fold(nick)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if other, taken := s.nicks[key]; taken && other != c {
+		return "", false
+	}
+	old = c.nick
+	if old != "" {
+		delete(s.nicks, irc.Fold(old))
+	}
+	s.nicks[key] = c
+	c.nick = nick
+	return old, true
+}
+
+func (s *Server) markRegistered(c *Client) {
+	s.mu.Lock()
+	c.registered = true
+	s.users++
+	s.maxUsers = max(s.maxUsers, s.users)
+	s.mu.Unlock()
+}
+
+func (s *Server) setInvisible(c *Client, on bool) {
+	s.mu.Lock()
+	if c.invisible != on {
+		c.invisible = on
+		if on {
+			s.invisible++
+		} else {
+			s.invisible--
+		}
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) removeClient(c *Client) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.clients, c)
+	if c.nick != "" && s.nicks[irc.Fold(c.nick)] == c {
+		delete(s.nicks, irc.Fold(c.nick))
+	}
+	if s.perIP[c.ip]--; s.perIP[c.ip] <= 0 {
+		delete(s.perIP, c.ip)
+	}
+	if c.registered {
+		s.users--
+		if c.invisible {
+			s.invisible--
+		}
+	}
+}
+
+type stats struct {
+	users, invisible, unknown, maxUsers int
+}
+
+func (s *Server) stats() stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return stats{
+		users:     s.users,
+		invisible: s.invisible,
+		unknown:   len(s.clients) - s.users,
+		maxUsers:  s.maxUsers,
+	}
+}
+
+// remoteIP is the client's address as a string, IPv4-mapped addresses
+// shown as plain IPv4.
+func remoteIP(conn net.Conn) string {
+	addr, ok := conn.RemoteAddr().(*net.TCPAddr)
+	if !ok {
+		host, _, _ := net.SplitHostPort(conn.RemoteAddr().String())
+		return host
+	}
+	if v4 := addr.IP.To4(); v4 != nil {
+		return v4.String()
+	}
+	return addr.IP.String()
+}

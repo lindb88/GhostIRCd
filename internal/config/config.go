@@ -1,0 +1,254 @@
+// Package config reads the GhostIRCd configuration file.
+//
+// The file is plain text, one setting per line: a key, then its value.
+// Blank lines and lines starting with '#' are ignored. "listen" and
+// "listen-tls" may be given more than once. Relative file paths are taken
+// from the directory the config file is in.
+package config
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Listener is one address the server accepts connections on.
+type Listener struct {
+	Address string // host:port, the host an IP literal
+	TLS     bool
+	IPv6    bool
+}
+
+// Network is the Go network name for the listener: "tcp4" or "tcp6".
+// A tcp6 listener is IPv6-only on every platform, so IPv4 and IPv6 are
+// listed separately; this behaves the same on Linux and on the BSDs.
+func (l Listener) Network() string {
+	if l.IPv6 {
+		return "tcp6"
+	}
+	return "tcp4"
+}
+
+// Config is the server configuration.
+type Config struct {
+	ServerName  string
+	Network     string
+	Description string
+	MOTDFile    string
+
+	Listeners []Listener
+	TLSCert   string
+	TLSKey    string
+
+	MaxPerIP         int           // connections from one IP, 0 for no limit
+	PingInterval     time.Duration // idle time before the server sends PING
+	ResolveHostnames bool
+	NickLen          int
+	SendQ            int // bytes queued to a client before it is dropped
+	RecvQ            int // bytes of unprocessed input before Excess Flood
+}
+
+// Defaults returns a Config with every optional setting at its default.
+func Defaults() *Config {
+	return &Config{
+		Network:          "GhostNet",
+		Description:      "GhostIRCd server",
+		MaxPerIP:         5,
+		PingInterval:     120 * time.Second,
+		ResolveHostnames: true,
+		NickLen:          15,
+		SendQ:            40000,
+		RecvQ:            2048,
+	}
+}
+
+// HasTLS reports whether any listener uses TLS.
+func (c *Config) HasTLS() bool {
+	for _, l := range c.Listeners {
+		if l.TLS {
+			return true
+		}
+	}
+	return false
+}
+
+// Load reads and checks the config file at path.
+func Load(path string) (*Config, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	dir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := Parse(f, dir)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// Parse reads a config from r. Relative paths are resolved against baseDir.
+func Parse(r io.Reader, baseDir string) (*Config, error) {
+	cfg := Defaults()
+	sc := bufio.NewScanner(r)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		key, value := line, ""
+		if i := strings.IndexAny(line, " \t"); i >= 0 {
+			key, value = line[:i], line[i+1:]
+		}
+		value = unquote(strings.TrimSpace(value))
+		if value == "" {
+			return nil, fmt.Errorf("line %d: %q needs a value", lineNo, key)
+		}
+		if err := cfg.set(strings.ToLower(key), value, baseDir); err != nil {
+			return nil, fmt.Errorf("line %d: %w", lineNo, err)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (c *Config) set(key, value, baseDir string) error {
+	var err error
+	switch key {
+	case "name":
+		c.ServerName = value
+	case "network":
+		c.Network = value
+	case "description":
+		c.Description = value
+	case "motd":
+		c.MOTDFile = resolvePath(value, baseDir)
+	case "listen", "listen-tls":
+		l, lerr := parseListener(value)
+		if lerr != nil {
+			return lerr
+		}
+		l.TLS = key == "listen-tls"
+		c.Listeners = append(c.Listeners, l)
+	case "tls-cert":
+		c.TLSCert = resolvePath(value, baseDir)
+	case "tls-key":
+		c.TLSKey = resolvePath(value, baseDir)
+	case "max-per-ip":
+		c.MaxPerIP, err = parseInt(value, 0)
+	case "ping-interval":
+		c.PingInterval, err = time.ParseDuration(value)
+		if err == nil && c.PingInterval < 10*time.Second {
+			err = fmt.Errorf("ping-interval must be at least 10s")
+		}
+	case "resolve-hostnames":
+		c.ResolveHostnames, err = parseBool(value)
+	case "nicklen":
+		c.NickLen, err = parseInt(value, 9)
+		if err == nil && c.NickLen > 30 {
+			err = fmt.Errorf("nicklen must be at most 30")
+		}
+	case "sendq":
+		c.SendQ, err = parseInt(value, 4096)
+	case "recvq":
+		c.RecvQ, err = parseInt(value, 512)
+	default:
+		return fmt.Errorf("unknown setting %q", key)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", key, err)
+	}
+	return nil
+}
+
+// Validate checks that the settings make a usable server.
+func (c *Config) Validate() error {
+	switch {
+	case c.ServerName == "":
+		return fmt.Errorf("name is not set")
+	case strings.IndexByte(c.ServerName, '.') < 0 || strings.ContainsAny(c.ServerName, " *?!@"):
+		return fmt.Errorf("name %q must look like a host name, e.g. irc.example.net", c.ServerName)
+	case strings.ContainsAny(c.Network, " "):
+		return fmt.Errorf("network %q must not contain spaces", c.Network)
+	case len(c.Listeners) == 0:
+		return fmt.Errorf("no listen address; add for example \"listen [::]:6667\"")
+	case c.HasTLS() && (c.TLSCert == "" || c.TLSKey == ""):
+		return fmt.Errorf("listen-tls needs tls-cert and tls-key")
+	}
+	seen := make(map[string]bool)
+	for _, l := range c.Listeners {
+		if seen[l.Address] {
+			return fmt.Errorf("listen address %s is given twice", l.Address)
+		}
+		seen[l.Address] = true
+	}
+	return nil
+}
+
+func parseListener(addr string) (Listener, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return Listener{}, fmt.Errorf("listen address %q: %v", addr, err)
+	}
+	if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+		return Listener{}, fmt.Errorf("listen address %q: bad port", addr)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return Listener{}, fmt.Errorf("listen address %q: host must be an IP address, e.g. 0.0.0.0:6667 or [::]:6667", addr)
+	}
+	l := Listener{IPv6: ip.To4() == nil}
+	l.Address = net.JoinHostPort(ip.String(), port)
+	return l, nil
+}
+
+func resolvePath(p, baseDir string) string {
+	if filepath.IsAbs(p) || baseDir == "" {
+		return p
+	}
+	return filepath.Join(baseDir, p)
+}
+
+func unquote(s string) string {
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+func parseInt(s string, min int) (int, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a number", s)
+	}
+	if n < min {
+		return 0, fmt.Errorf("must be at least %d", min)
+	}
+	return n, nil
+}
+
+func parseBool(s string) (bool, error) {
+	switch strings.ToLower(s) {
+	case "yes", "true", "on", "1":
+		return true, nil
+	case "no", "false", "off", "0":
+		return false, nil
+	}
+	return false, fmt.Errorf("%q is not yes or no", s)
+}

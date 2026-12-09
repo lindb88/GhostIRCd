@@ -1,0 +1,29 @@
+#!/bin/sh
+#
+# PROVIDE: ghostircd
+# REQUIRE: DAEMON
+# KEYWORD: shutdown
+#
+# Install as /etc/rc.d/ghostircd and add to /etc/rc.conf:
+#
+#   ghostircd=YES
+#
+# "service ghostircd reload" reloads the TLS certificate and the MOTD.
+# Logs go to syslog with the tag "ghostircd".
+
+$_rc_subr_loaded . /etc/rc.subr
+
+name="ghostircd"
+rcvar=$name
+command="/usr/pkg/bin/ghostircd"
+conf="/usr/pkg/etc/ghostircd/ghostircd.conf"
+ghostircd_user="ghostircd"
+command_args="-config ${conf} 2>&1 | logger -t ghostircd -p daemon.info &"
+required_files="${conf}"
+extra_commands="reload configtest"
+configtest_cmd="${command} -t -config ${conf}"
+start_precmd="${command} -t -config ${conf} >/dev/null"
+sig_reload="HUP"
+
+load_rc_config $name
+run_rc_command "$1"

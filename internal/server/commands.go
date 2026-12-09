@@ -1,0 +1,326 @@
+package server
+
+import (
+	"crypto/tls"
+	"fmt"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lindb88/GhostIRCd/internal/irc"
+	"github.com/lindb88/GhostIRCd/internal/version"
+)
+
+type command struct {
+	fn        func(*Client, irc.Message)
+	minParams int
+	preReg    bool // allowed before registration
+}
+
+var commands map[string]command
+
+func init() {
+	commands = map[string]command{
+		"CAP":     {fn: (*Client).handleCap, minParams: 1, preReg: true},
+		"NICK":    {fn: (*Client).handleNick, preReg: true},
+		"USER":    {fn: (*Client).handleUser, minParams: 4, preReg: true},
+		"PASS":    {fn: (*Client).handlePass, minParams: 1, preReg: true},
+		"PING":    {fn: (*Client).handlePing, preReg: true},
+		"PONG":    {fn: func(*Client, irc.Message) {}, preReg: true},
+		"QUIT":    {fn: (*Client).handleQuit, preReg: true},
+		"MODE":    {fn: (*Client).handleMode, minParams: 1},
+		"MOTD":    {fn: func(c *Client, _ irc.Message) { c.sendMOTD() }},
+		"LUSERS":  {fn: func(c *Client, _ irc.Message) { c.sendLusers() }},
+		"VERSION": {fn: (*Client).handleVersion},
+		"TIME":    {fn: (*Client).handleTime},
+	}
+}
+
+func (c *Client) handleLine(line string) {
+	msg, err := irc.Parse(line)
+	if err != nil {
+		return
+	}
+	body := line
+	if strings.HasPrefix(line, "@") {
+		_, body, _ = strings.Cut(line, " ")
+	}
+	if len(body) > maxBodyBytes-2 {
+		c.numeric(irc.ERR_INPUTTOOLONG, "Input line was too long")
+		return
+	}
+	cmd, ok := commands[msg.Command]
+	switch {
+	case !ok && c.registered:
+		c.numeric(irc.ERR_UNKNOWNCOMMAND, msg.Command, "Unknown command")
+	case !ok || (!c.registered && !cmd.preReg):
+		c.numeric(irc.ERR_NOTREGISTERED, "You have not registered")
+	case len(msg.Params) < cmd.minParams:
+		c.numeric(irc.ERR_NEEDMOREPARAMS, msg.Command, "Not enough parameters")
+	default:
+		cmd.fn(c, msg)
+	}
+}
+
+// CAP: GhostIRCd offers no capabilities yet, but answers the negotiation so
+// modern clients register without waiting for a timeout.
+func (c *Client) handleCap(m irc.Message) {
+	target := c.nick
+	if target == "" {
+		target = "*"
+	}
+	sub := strings.ToUpper(m.Params[0])
+	reply := func(params ...string) {
+		c.send(irc.Message{Source: c.s.cfg.ServerName, Command: "CAP", Params: append([]string{target}, params...)})
+	}
+	switch sub {
+	case "LS":
+		if !c.registered {
+			c.capNegotiating = true
+		}
+		reply("LS", "")
+	case "LIST":
+		reply("LIST", "")
+	case "REQ":
+		if !c.registered {
+			c.capNegotiating = true
+		}
+		req := ""
+		if len(m.Params) > 1 {
+			req = m.Params[1]
+		}
+		reply("NAK", req)
+	case "END":
+		if !c.registered {
+			c.capNegotiating = false
+			c.tryRegister()
+		}
+	default:
+		c.numeric(irc.ERR_INVALIDCAPCMD, sub, "Invalid CAP command")
+	}
+}
+
+func (c *Client) handleNick(m irc.Message) {
+	if len(m.Params) == 0 || m.Params[0] == "" {
+		c.numeric(irc.ERR_NONICKNAMEGIVEN, "No nickname given")
+		return
+	}
+	nick := m.Params[0]
+	if n := c.s.cfg.NickLen; len(nick) > n {
+		nick = nick[:n] // ircu cuts long nicks rather than refusing them
+	}
+	if !irc.ValidNick(nick, c.s.cfg.NickLen) {
+		c.numeric(irc.ERR_ERRONEUSNICKNAME, nick, "Erroneous Nickname")
+		return
+	}
+	if nick == c.nick {
+		return
+	}
+	oldPrefix := c.prefix()
+	if _, ok := c.s.changeNick(c, nick); !ok {
+		c.numeric(irc.ERR_NICKNAMEINUSE, nick, "Nickname is already in use")
+		return
+	}
+	if c.registered {
+		c.send(irc.Message{Source: oldPrefix, Command: "NICK", Params: []string{nick}})
+		return
+	}
+	c.tryRegister()
+}
+
+func (c *Client) handleUser(m irc.Message) {
+	if c.registered || c.user != "" {
+		c.numeric(irc.ERR_ALREADYREGISTRED, "You may not reregister")
+		return
+	}
+	// No ident lookup yet, so the user name gets ircu's '~' prefix.
+	c.user = "~" + cleanUser(m.Params[0], userLen-1)
+	c.realname = truncate(m.Params[3], realnameLen)
+	c.tryRegister()
+}
+
+func (c *Client) handlePass(irc.Message) {
+	if c.registered {
+		c.numeric(irc.ERR_ALREADYREGISTRED, "You may not reregister")
+	}
+	// Connection passwords are not used yet.
+}
+
+func (c *Client) handlePing(m irc.Message) {
+	if len(m.Params) == 0 || m.Params[0] == "" {
+		c.numeric(irc.ERR_NOORIGIN, "No origin specified")
+		return
+	}
+	name := c.s.cfg.ServerName
+	c.send(irc.Message{Source: name, Command: "PONG", Params: []string{name, m.Params[0]}})
+}
+
+func (c *Client) handleQuit(m irc.Message) {
+	reason := "Quit"
+	if len(m.Params) > 0 && m.Params[0] != "" {
+		reason = "Quit: " + truncate(m.Params[0], 300)
+	}
+	c.quit(reason)
+}
+
+func (c *Client) handleMode(m irc.Message) {
+	target := m.Params[0]
+	if irc.IsChannel(target) {
+		c.numeric(irc.ERR_NOSUCHCHANNEL, target, "No such channel")
+		return
+	}
+	if !irc.Equal(target, c.nick) {
+		c.numeric(irc.ERR_USERSDONTMATCH, "Can't change mode for other users")
+		return
+	}
+	if len(m.Params) == 1 {
+		c.numeric(irc.RPL_UMODEIS, c.modeString())
+		return
+	}
+	adding, unknown := true, false
+	var added, removed strings.Builder
+	for _, ch := range m.Params[1] {
+		switch ch {
+		case '+':
+			adding = true
+		case '-':
+			adding = false
+		case 'i':
+			if c.invisible != adding {
+				c.s.setInvisible(c, adding)
+				modeChange(&added, &removed, adding, 'i')
+			}
+		case 'w':
+			if c.wallops != adding {
+				c.wallops = adding
+				modeChange(&added, &removed, adding, 'w')
+			}
+		default:
+			unknown = true
+		}
+	}
+	change := ""
+	if added.Len() > 0 {
+		change += "+" + added.String()
+	}
+	if removed.Len() > 0 {
+		change += "-" + removed.String()
+	}
+	if change != "" {
+		c.send(irc.Message{Source: c.nick, Command: "MODE", Params: []string{c.nick, change}})
+	}
+	if unknown {
+		c.numeric(irc.ERR_UMODEUNKNOWNFLAG, "Unknown MODE flag")
+	}
+}
+
+func modeChange(added, removed *strings.Builder, adding bool, ch rune) {
+	if adding {
+		added.WriteRune(ch)
+	} else {
+		removed.WriteRune(ch)
+	}
+}
+
+func (c *Client) modeString() string {
+	s := "+"
+	if c.invisible {
+		s += "i"
+	}
+	if c.wallops {
+		s += "w"
+	}
+	return s
+}
+
+func (c *Client) handleVersion(irc.Message) {
+	c.numeric(irc.RPL_VERSION, version.String(), c.s.cfg.ServerName,
+		fmt.Sprintf("%s %s/%s", runtime.Version(), runtime.GOOS, runtime.GOARCH))
+	c.sendISupport()
+}
+
+func (c *Client) handleTime(irc.Message) {
+	c.numeric(irc.RPL_TIME, c.s.cfg.ServerName, time.Now().Format("Monday January 2 2006 -- 15:04:05 -07:00"))
+}
+
+func (c *Client) tryRegister() {
+	if c.registered || c.nick == "" || c.user == "" || c.capNegotiating {
+		return
+	}
+	c.s.markRegistered(c)
+	c.s.log.Printf("registered %s (%s)", c.prefix(), c.ip)
+
+	cfg := c.s.cfg
+	c.numeric(irc.RPL_WELCOME, fmt.Sprintf("Welcome to the %s IRC Network, %s", cfg.Network, c.prefix()))
+	c.numeric(irc.RPL_YOURHOST, fmt.Sprintf("Your host is %s, running version %s", cfg.ServerName, version.String()))
+	c.numeric(irc.RPL_CREATED, "This server was created "+c.s.created.Format("Mon Jan 2 2006 at 15:04:05 MST"))
+	c.numeric(irc.RPL_MYINFO, cfg.ServerName, version.String(), "iw")
+	c.sendISupport()
+	c.sendLusers()
+	c.sendMOTD()
+	if c.secure {
+		c.notice(c.nick, fmt.Sprintf("*** You are connected with %s (%s)",
+			tls.VersionName(c.tlsState.Version), tls.CipherSuiteName(c.tlsState.CipherSuite)))
+		if c.certFP != "" {
+			c.notice(c.nick, "*** Your client certificate fingerprint is "+c.certFP)
+		}
+	}
+}
+
+func (c *Client) sendISupport() {
+	cfg := c.s.cfg
+	c.numeric(irc.RPL_ISUPPORT,
+		"CASEMAPPING=rfc1459",
+		"NETWORK="+cfg.Network,
+		"NICKLEN="+strconv.Itoa(cfg.NickLen),
+		"USERLEN="+strconv.Itoa(userLen),
+		"are supported by this server")
+}
+
+func (c *Client) sendLusers() {
+	st := c.s.stats()
+	c.numeric(irc.RPL_LUSERCLIENT, fmt.Sprintf("There are %d users and %d invisible on 1 servers",
+		st.users-st.invisible, st.invisible))
+	if st.unknown > 0 {
+		c.numeric(irc.RPL_LUSERUNKNOWN, strconv.Itoa(st.unknown), "unknown connection(s)")
+	}
+	c.numeric(irc.RPL_LUSERME, fmt.Sprintf("I have %d clients and 0 servers", st.users))
+	c.numeric(irc.RPL_LOCALUSERS, strconv.Itoa(st.users), strconv.Itoa(st.maxUsers),
+		fmt.Sprintf("Current local users %d, max %d", st.users, st.maxUsers))
+}
+
+func (c *Client) sendMOTD() {
+	lines := *c.s.motd.Load()
+	if len(lines) == 0 {
+		c.numeric(irc.ERR_NOMOTD, "MOTD File is missing")
+		return
+	}
+	c.numeric(irc.RPL_MOTDSTART, fmt.Sprintf("- %s Message of the Day -", c.s.cfg.ServerName))
+	for _, l := range lines {
+		c.numeric(irc.RPL_MOTD, "- "+l)
+	}
+	c.numeric(irc.RPL_ENDOFMOTD, "End of /MOTD command.")
+}
+
+// cleanUser keeps the characters ircu allows in a user name.
+func cleanUser(u string, limit int) string {
+	var b strings.Builder
+	for i := 0; i < len(u) && b.Len() < limit; i++ {
+		ch := u[i]
+		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || strings.IndexByte("-_.[]{}|^`\\", ch) >= 0 {
+			b.WriteByte(ch)
+		}
+	}
+	if b.Len() == 0 {
+		return "unknown"
+	}
+	return b.String()
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
