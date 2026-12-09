@@ -105,3 +105,34 @@ func TestValidNick(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeMask(t *testing.T) {
+	for in, want := range map[string]string{
+		"eve":           "eve!*@*",
+		"~eve@host.net": "*!~eve@host.net",
+		"*.example.com": "*!*@*.example.com",
+		"2001:db8::*":   "*!*@2001:db8::*",
+		"eve!x":         "eve!x@*",
+		"eve!x@y":       "eve!x@y",
+		"!@":            "*!*@*",
+		"a!b@c@d":       "a!b@c@d",
+		"Nick[away]":    "Nick[away]!*@*",
+	} {
+		if got := NormalizeMask(in); got != want {
+			t.Errorf("NormalizeMask(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestValidChannel(t *testing.T) {
+	for _, n := range []string{"#a", "&local", "#ghost-net", "#ä", "#a:b"} {
+		if !ValidChannel(n, 200) {
+			t.Errorf("ValidChannel(%q) = false", n)
+		}
+	}
+	for _, n := range []string{"", "#", "a", "#a b", "#a,b", "#a\a", "+a", "#" + string(make([]byte, 200))} {
+		if ValidChannel(n, 200) {
+			t.Errorf("ValidChannel(%q) = true", n)
+		}
+	}
+}

@@ -5,9 +5,10 @@ IPv6 and TLS built in. One static binary, no dependencies outside the Go
 standard library, and the same behaviour on Linux, FreeBSD, OpenBSD, NetBSD,
 DragonFly and macOS.
 
-**Status:** early. Clients can connect over IPv4, IPv6 and TLS, register, and
-change nick and user modes. Channels and messaging come next (see the roadmap
-below).
+**Status:** early, but usable as a single server: clients connect over IPv4,
+IPv6 and TLS, join channels, talk, and run them with modes, bans, topics,
+kicks and invites. Linking servers into a network comes later (see the
+roadmap below).
 
 ## What works now
 
@@ -20,6 +21,18 @@ below).
 - Registration: `NICK`, `USER`, `CAP` (answered, so modern clients don't
   stall), `PING`/`PONG`, `QUIT`, the welcome numerics and `005`
 - `MODE` (user modes `+i`, `+w`), `MOTD`, `LUSERS`, `VERSION`, `TIME`
+- Channels (`#` and `&`): `JOIN` (with keys, and `JOIN 0`), `PART`,
+  `PRIVMSG` and `NOTICE` to channels and nicks (up to 4 targets, and
+  `@#chan`/`+#chan` to reach only ops or voices), `TOPIC`, `NAMES`, `KICK`,
+  `INVITE`, `LIST` (with `>n`/`<n`)
+- Channel modes `o v b k l i m n t s p`; new channels get `+nt` and the
+  creator gets ops; bans are written as full masks (`eve` becomes
+  `eve!*@*`) and match the host name or the IP; an invitation gets past
+  `+i`, `+k`, `+l` and bans, as in ircu
+- `WHO` with ircu's WHOX (`WHO #chan %tnuhaf,123`, numeric 354), which
+  QuakeNet bots rely on; `WHOIS`, `AWAY`, `ISON`, `USERHOST`
+- QuakeNet limits in the `005` lines: 20 channels, 45 bans, 6 modes per
+  command, topics and kicks up to 250 characters, channel names up to 200
 - ircu rules: rfc1459 case mapping, nick rules, long nicks cut to `NICKLEN`
   (15), `~` before user names (no ident lookup yet)
 - Reverse DNS for client hosts, accepted only if it resolves back
@@ -82,14 +95,15 @@ works and is made the same on Linux and the other BSDs.
 cmd/ghostircd/      the program: flags, signals
 internal/config/    the config file
 internal/irc/       protocol: message parsing, case mapping, masks, numerics
-internal/server/    listeners, connections, flood control, commands
+internal/server/    listeners, connections, flood control, commands;
+                    channel.go and channel_cmds.go for channels,
+                    query_cmds.go for WHO/WHOIS/AWAY/ISON/USERHOST
 contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
 ```
 
 ## Roadmap
 
-1. Channels: `JOIN`, `PART`, `PRIVMSG`, `NOTICE`, `TOPIC`, `NAMES`, `KICK`,
-   channel modes and bans, `WHO`, `WHOIS`, `AWAY`
+1. ~~Channels~~ (done)
 2. QuakeNet behaviour: target change limits (numeric 439), `+x` hidden
    hosts for authed users, reconnect throttling
 3. Operators: `OPER`, `KILL`, G-lines, server notices

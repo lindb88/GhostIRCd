@@ -24,8 +24,14 @@ import (
 )
 
 // testServer starts a server on 127.0.0.1 (plain and TLS) and, where the
-// system has IPv6, on [::1]. Addrs: [plain4, tls4, plain6?].
+// system has IPv6, on [::1]. Addrs: [plain4, tls4, plain6?]. Flood control
+// is off, so tests can send many commands quickly.
 func testServer(t *testing.T, edit func(*config.Config)) *Server {
+	t.Helper()
+	return newTestServer(t, edit, 0)
+}
+
+func newTestServer(t *testing.T, edit func(*config.Config), floodLag time.Duration) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := config.Defaults()
@@ -50,6 +56,7 @@ func testServer(t *testing.T, edit func(*config.Config)) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.floodLag = floodLag
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +282,7 @@ func TestMaxPerIP(t *testing.T) {
 }
 
 func TestExcessFlood(t *testing.T) {
-	s := testServer(t, func(c *config.Config) { c.RecvQ = 512 })
+	s := newTestServer(t, func(c *config.Config) { c.RecvQ = 512 }, lagPerCommand)
 	c := dial(t, s.Addrs()[0], false)
 	c.register("Flooder")
 	go func() {
@@ -325,5 +332,44 @@ func TestShutdown(t *testing.T) {
 	if conn, err := net.DialTimeout("tcp", s.Addrs()[0].String(), time.Second); err == nil {
 		conn.Close()
 		t.Error("server still accepts connections after Shutdown")
+	}
+}
+
+// expectWhere reads lines until one has the command and satisfies ok.
+func (c *testClient) expectWhere(command string, ok func(irc.Message) bool) irc.Message {
+	c.t.Helper()
+	c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var seen []string
+	for {
+		line, err := c.r.ReadString('\n')
+		if err != nil {
+			c.t.Fatalf("waiting for %s: %v; got:\n%s", command, err, strings.Join(seen, ""))
+		}
+		seen = append(seen, line)
+		m, err := irc.Parse(line)
+		if err == nil && m.Command == command && ok(m) {
+			return m
+		}
+	}
+}
+
+// none checks that no line with the command arrives before the server
+// answers a PING sent now.
+func (c *testClient) none(command string) {
+	c.t.Helper()
+	c.send("PING :sync")
+	c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		line, err := c.r.ReadString('\n')
+		if err != nil {
+			c.t.Fatalf("waiting for PONG: %v", err)
+		}
+		m, _ := irc.Parse(line)
+		if m.Command == command {
+			c.t.Fatalf("unexpected %s", strings.TrimSpace(line))
+		}
+		if m.Command == "PONG" && len(m.Params) > 1 && m.Params[1] == "sync" {
+			return
+		}
 	}
 }

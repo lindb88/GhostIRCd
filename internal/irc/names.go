@@ -1,5 +1,7 @@
 package irc
 
+import "strings"
+
 // Fold lowers s by the rfc1459 case mapping, where [ ] \ ~ are the upper case
 // of { } | ^. Two nicks are the same when their folded forms are equal.
 func Fold(s string) string {
@@ -99,4 +101,50 @@ func isNickSpecial(c byte) bool {
 		return true
 	}
 	return false
+}
+
+// ValidChannel checks a channel name: '#' or '&' first, at most maxLen
+// bytes, and no space, comma, BEL, NUL, CR or LF.
+func ValidChannel(name string, maxLen int) bool {
+	if len(name) < 2 || len(name) > maxLen || !IsChannel(name) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		switch name[i] {
+		case ' ', ',', '\a', 0, '\r', '\n':
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeMask turns a ban given in short form into a full nick!user@host
+// mask, as ircu does: "nick" becomes "nick!*@*", "user@host" becomes
+// "*!user@host", and a bare host (with a '.' or ':') becomes "*!*@host".
+func NormalizeMask(mask string) string {
+	nick, user, host := "*", "*", "*"
+	bang := strings.IndexByte(mask, '!')
+	at := strings.LastIndexByte(mask, '@')
+	switch {
+	case bang >= 0 && at > bang:
+		nick, user, host = mask[:bang], mask[bang+1:at], mask[at+1:]
+	case bang >= 0:
+		nick, user = mask[:bang], mask[bang+1:]
+	case at >= 0:
+		user, host = mask[:at], mask[at+1:]
+	case strings.ContainsAny(mask, ".:"):
+		host = mask
+	default:
+		nick = mask
+	}
+	if nick == "" {
+		nick = "*"
+	}
+	if user == "" {
+		user = "*"
+	}
+	if host == "" {
+		host = "*"
+	}
+	return nick + "!" + user + "@" + host
 }

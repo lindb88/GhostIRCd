@@ -55,12 +55,18 @@ type Client struct {
 	certFP    string
 	connected time.Time
 
-	// client goroutine; nick, registered and invisible are changed under Server.mu
+	// client goroutine. nick, registered, invisible, away, channels,
+	// invites and idleSince are only changed while holding Server.mu,
+	// because other clients' goroutines read them.
 	nick           string
 	user           string
 	realname       string
 	registered     bool
 	invisible      bool
+	away           string
+	channels       map[*Channel]struct{}
+	invites        map[*Channel]struct{}
+	idleSince      time.Time
 	wallops        bool
 	capNegotiating bool
 	lastActive     time.Time
@@ -91,6 +97,8 @@ func newClient(s *Server, conn net.Conn, ip string, secure bool) *Client {
 		secure:     secure,
 		connected:  now,
 		lastActive: now,
+		channels:   make(map[*Channel]struct{}),
+		invites:    make(map[*Channel]struct{}),
 		wake:       make(chan struct{}, 1),
 		done:       make(chan struct{}),
 		final:      make(chan struct{}),
@@ -120,6 +128,7 @@ func (c *Client) run() {
 	writerStarted := false
 	defer func() {
 		c.quit("Connection closed")
+		c.s.removeClient(c, c.quitReason)
 		if writerStarted {
 			nick := c.nick
 			if nick == "" {
@@ -135,7 +144,6 @@ func (c *Client) run() {
 			close(c.final)
 			<-c.writerDone
 		}
-		c.s.removeClient(c)
 		c.s.log.Printf("disconnected %s (%s): %s", c.describe(), c.ip, c.quitReason)
 		if writerStarted {
 			c.lingerClose()
@@ -218,7 +226,10 @@ func (c *Client) floodWait(n int) bool {
 		c.lag = now
 	}
 	wait := c.lag.Sub(now) - lagBurst
-	c.lag = c.lag.Add(lagPerCommand + time.Duration(n/120)*time.Second)
+	if c.s.floodLag == 0 {
+		return true
+	}
+	c.lag = c.lag.Add(c.s.floodLag + time.Duration(n/120)*time.Second)
 	if wait <= 0 {
 		return true
 	}

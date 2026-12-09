@@ -34,6 +34,22 @@ func init() {
 		"LUSERS":  {fn: func(c *Client, _ irc.Message) { c.sendLusers() }},
 		"VERSION": {fn: (*Client).handleVersion},
 		"TIME":    {fn: (*Client).handleTime},
+
+		"JOIN":    {fn: (*Client).handleJoin, minParams: 1},
+		"PART":    {fn: (*Client).handlePart, minParams: 1},
+		"PRIVMSG": {fn: (*Client).handlePrivmsg},
+		"NOTICE":  {fn: (*Client).handleNotice},
+		"TOPIC":   {fn: (*Client).handleTopic, minParams: 1},
+		"NAMES":   {fn: (*Client).handleNames},
+		"KICK":    {fn: (*Client).handleKick, minParams: 2},
+		"INVITE":  {fn: (*Client).handleInvite, minParams: 2},
+		"LIST":    {fn: (*Client).handleList},
+
+		"WHO":      {fn: (*Client).handleWho, minParams: 1},
+		"WHOIS":    {fn: (*Client).handleWhois},
+		"AWAY":     {fn: (*Client).handleAway},
+		"ISON":     {fn: (*Client).handleIson, minParams: 1},
+		"USERHOST": {fn: (*Client).handleUserhost, minParams: 1},
 	}
 }
 
@@ -117,13 +133,20 @@ func (c *Client) handleNick(m irc.Message) {
 	if nick == c.nick {
 		return
 	}
+	s := c.s
+	s.mu.Lock()
 	oldPrefix := c.prefix()
-	if _, ok := c.s.changeNick(c, nick); !ok {
-		c.numeric(irc.ERR_NICKNAMEINUSE, nick, "Nickname is already in use")
-		return
+	ok := s.changeNickLocked(c, nick)
+	if ok && c.registered {
+		line := irc.Message{Source: oldPrefix, Command: "NICK", Params: []string{nick}}.String()
+		c.sendLine(line)
+		for p := range s.peersLocked(c) {
+			p.sendLine(line)
+		}
 	}
-	if c.registered {
-		c.send(irc.Message{Source: oldPrefix, Command: "NICK", Params: []string{nick}})
+	s.mu.Unlock()
+	if !ok {
+		c.numeric(irc.ERR_NICKNAMEINUSE, nick, "Nickname is already in use")
 		return
 	}
 	c.tryRegister()
@@ -167,7 +190,7 @@ func (c *Client) handleQuit(m irc.Message) {
 func (c *Client) handleMode(m irc.Message) {
 	target := m.Params[0]
 	if irc.IsChannel(target) {
-		c.numeric(irc.ERR_NOSUCHCHANNEL, target, "No such channel")
+		c.handleChannelMode(m)
 		return
 	}
 	if !irc.Equal(target, c.nick) {
@@ -189,12 +212,12 @@ func (c *Client) handleMode(m irc.Message) {
 		case 'i':
 			if c.invisible != adding {
 				c.s.setInvisible(c, adding)
-				modeChange(&added, &removed, adding, 'i')
+				userModeChange(&added, &removed, adding, 'i')
 			}
 		case 'w':
 			if c.wallops != adding {
 				c.wallops = adding
-				modeChange(&added, &removed, adding, 'w')
+				userModeChange(&added, &removed, adding, 'w')
 			}
 		default:
 			unknown = true
@@ -215,7 +238,7 @@ func (c *Client) handleMode(m irc.Message) {
 	}
 }
 
-func modeChange(added, removed *strings.Builder, adding bool, ch rune) {
+func userModeChange(added, removed *strings.Builder, adding bool, ch rune) {
 	if adding {
 		added.WriteRune(ch)
 	} else {
@@ -255,7 +278,7 @@ func (c *Client) tryRegister() {
 	c.numeric(irc.RPL_WELCOME, fmt.Sprintf("Welcome to the %s IRC Network, %s", cfg.Network, c.prefix()))
 	c.numeric(irc.RPL_YOURHOST, fmt.Sprintf("Your host is %s, running version %s", cfg.ServerName, version.String()))
 	c.numeric(irc.RPL_CREATED, "This server was created "+c.s.created.Format("Mon Jan 2 2006 at 15:04:05 MST"))
-	c.numeric(irc.RPL_MYINFO, cfg.ServerName, version.String(), "iw")
+	c.numeric(irc.RPL_MYINFO, cfg.ServerName, version.String(), "iw", "biklmnopstv", "bklov")
 	c.sendISupport()
 	c.sendLusers()
 	c.sendMOTD()
@@ -268,13 +291,24 @@ func (c *Client) tryRegister() {
 	}
 }
 
+// sendISupport sends the 005 lines, modelled on snircd's.
 func (c *Client) sendISupport() {
 	cfg := c.s.cfg
+	nickLen := strconv.Itoa(cfg.NickLen)
 	c.numeric(irc.RPL_ISUPPORT,
-		"CASEMAPPING=rfc1459",
-		"NETWORK="+cfg.Network,
-		"NICKLEN="+strconv.Itoa(cfg.NickLen),
-		"USERLEN="+strconv.Itoa(userLen),
+		"WHOX", "AWAYLEN="+strconv.Itoa(awayLen),
+		"MAXCHANNELS="+strconv.Itoa(maxChannels), "CHANLIMIT=#&:"+strconv.Itoa(maxChannels),
+		"MAXBANS="+strconv.Itoa(maxBans), "MAXLIST=b:"+strconv.Itoa(maxBans),
+		"MODES="+strconv.Itoa(maxModeParams),
+		"NICKLEN="+nickLen, "MAXNICKLEN="+nickLen, "USERLEN="+strconv.Itoa(userLen),
+		"TOPICLEN="+strconv.Itoa(topicLen), "KICKLEN="+strconv.Itoa(kickLen),
+		"are supported by this server")
+	c.numeric(irc.RPL_ISUPPORT,
+		"CHANNELLEN="+strconv.Itoa(channelLen), "CHANTYPES=#&",
+		"PREFIX=(ov)@+", "STATUSMSG=@+", "CHANMODES=b,k,l,imnpst",
+		"CASEMAPPING=rfc1459", "NETWORK="+cfg.Network,
+		"MAXTARGETS="+strconv.Itoa(maxTargets),
+		"TARGMAX=PRIVMSG:"+strconv.Itoa(maxTargets)+",NOTICE:"+strconv.Itoa(maxTargets)+",KICK:"+strconv.Itoa(maxTargets)+",WHOIS:"+strconv.Itoa(maxTargets)+",JOIN:,PART:,NAMES:,LIST:",
 		"are supported by this server")
 }
 
@@ -284,6 +318,9 @@ func (c *Client) sendLusers() {
 		st.users-st.invisible, st.invisible))
 	if st.unknown > 0 {
 		c.numeric(irc.RPL_LUSERUNKNOWN, strconv.Itoa(st.unknown), "unknown connection(s)")
+	}
+	if st.channels > 0 {
+		c.numeric(irc.RPL_LUSERCHANNELS, strconv.Itoa(st.channels), "channels formed")
 	}
 	c.numeric(irc.RPL_LUSERME, fmt.Sprintf("I have %d clients and 0 servers", st.users))
 	c.numeric(irc.RPL_LOCALUSERS, strconv.Itoa(st.users), strconv.Itoa(st.maxUsers),

@@ -34,11 +34,14 @@ type Server struct {
 
 	mu        sync.Mutex
 	clients   map[*Client]struct{}
-	nicks     map[string]*Client // by folded nick
+	nicks     map[string]*Client  // by folded nick
+	channels  map[string]*Channel // by folded name
 	perIP     map[string]int
 	users     int // registered clients
 	invisible int
 	maxUsers  int
+
+	floodLag time.Duration // lag added per command; see floodWait
 
 	listeners      []listener
 	quit           chan struct{}
@@ -53,13 +56,15 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 		logger = log.New(os.Stderr, "", log.LstdFlags)
 	}
 	s := &Server{
-		cfg:     cfg,
-		log:     logger,
-		created: time.Now(),
-		clients: make(map[*Client]struct{}),
-		nicks:   make(map[string]*Client),
-		perIP:   make(map[string]int),
-		quit:    make(chan struct{}),
+		cfg:      cfg,
+		log:      logger,
+		created:  time.Now(),
+		clients:  make(map[*Client]struct{}),
+		nicks:    make(map[string]*Client),
+		channels: make(map[string]*Channel),
+		perIP:    make(map[string]int),
+		quit:     make(chan struct{}),
+		floodLag: lagPerCommand,
 	}
 	if err := s.Reload(); err != nil {
 		return nil, err
@@ -229,26 +234,24 @@ func (s *Server) Shutdown(reason string) {
 	}
 }
 
-// changeNick gives nick to c. It fails if another client has it.
-func (s *Server) changeNick(c *Client, nick string) (old string, ok bool) {
+// changeNickLocked gives nick to c. It fails if another client has it.
+func (s *Server) changeNickLocked(c *Client, nick string) bool {
 	key := irc.Fold(nick)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if other, taken := s.nicks[key]; taken && other != c {
-		return "", false
+		return false
 	}
-	old = c.nick
-	if old != "" {
-		delete(s.nicks, irc.Fold(old))
+	if c.nick != "" {
+		delete(s.nicks, irc.Fold(c.nick))
 	}
 	s.nicks[key] = c
 	c.nick = nick
-	return old, true
+	return true
 }
 
 func (s *Server) markRegistered(c *Client) {
 	s.mu.Lock()
 	c.registered = true
+	c.idleSince = time.Now()
 	s.users++
 	s.maxUsers = max(s.maxUsers, s.users)
 	s.mu.Unlock()
@@ -267,9 +270,20 @@ func (s *Server) setInvisible(c *Client, on bool) {
 	s.mu.Unlock()
 }
 
-func (s *Server) removeClient(c *Client) {
+// removeClient takes c off the server and tells everyone who shares a
+// channel with it that it quit, with reason.
+func (s *Server) removeClient(c *Client, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c.registered && len(c.channels) > 0 {
+		quit := irc.Message{Source: c.prefix(), Command: "QUIT", Params: []string{reason}}.String()
+		for p := range s.peersLocked(c) {
+			p.sendLine(quit)
+		}
+		for ch := range c.channels {
+			s.partLocked(c, ch)
+		}
+	}
 	delete(s.clients, c)
 	if c.nick != "" && s.nicks[irc.Fold(c.nick)] == c {
 		delete(s.nicks, irc.Fold(c.nick))
@@ -286,7 +300,7 @@ func (s *Server) removeClient(c *Client) {
 }
 
 type stats struct {
-	users, invisible, unknown, maxUsers int
+	users, invisible, unknown, maxUsers, channels int
 }
 
 func (s *Server) stats() stats {
@@ -297,6 +311,7 @@ func (s *Server) stats() stats {
 		invisible: s.invisible,
 		unknown:   len(s.clients) - s.users,
 		maxUsers:  s.maxUsers,
+		channels:  len(s.channels),
 	}
 }
 
