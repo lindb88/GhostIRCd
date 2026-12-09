@@ -89,11 +89,15 @@ func (ch *Channel) banned(c *Client) bool {
 	if len(ch.bans) == 0 {
 		return false
 	}
-	byHost := c.nick + "!" + c.user + "@" + c.host
-	byIP := c.nick + "!" + c.user + "@" + displayIP(c.ip)
+	// A ban matches the host shown, the real host and the IP, so +x is
+	// no way around a ban.
+	who := c.nick + "!" + c.user + "@"
+	hosts := []string{c.host, c.realHost, displayIP(c.ip)}
 	for _, b := range ch.bans {
-		if irc.Match(b.mask, byHost) || irc.Match(b.mask, byIP) {
-			return true
+		for _, h := range hosts {
+			if irc.Match(b.mask, who+h) {
+				return true
+			}
 		}
 	}
 	return false

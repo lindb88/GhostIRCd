@@ -52,6 +52,15 @@ type Config struct {
 	NickLen          int
 	SendQ            int // bytes queued to a client before it is dropped
 	RecvQ            int // bytes of unprocessed input before Excess Flood
+
+	// Hidden hosts (user mode +x).
+	CloakKey         string // secret for cloaked hosts; empty disables cloaks
+	HiddenHostSuffix string // logged-in users become <account>.<suffix>
+	AutoHiddenHost   bool   // give every user +x when they connect
+
+	// Nicks ordinary users may not take.
+	BuiltinReservedNicks bool
+	ReservedNicks        []string
 }
 
 // Defaults returns a Config with every optional setting at its default.
@@ -65,6 +74,8 @@ func Defaults() *Config {
 		NickLen:          15,
 		SendQ:            40000,
 		RecvQ:            2048,
+
+		BuiltinReservedNicks: true,
 	}
 }
 
@@ -168,6 +179,19 @@ func (c *Config) set(key, value, baseDir string) error {
 		c.SendQ, err = parseInt(value, 4096)
 	case "recvq":
 		c.RecvQ, err = parseInt(value, 512)
+	case "cloak-key":
+		c.CloakKey = value
+		if len(value) < 16 {
+			err = fmt.Errorf("must be at least 16 characters; make one with: openssl rand -hex 32")
+		}
+	case "hidden-host-suffix":
+		c.HiddenHostSuffix = strings.Trim(strings.ToLower(value), ".")
+	case "auto-hidden-host":
+		c.AutoHiddenHost, err = parseBool(value)
+	case "builtin-reserved-nicks":
+		c.BuiltinReservedNicks, err = parseBool(value)
+	case "reserve-nick":
+		c.ReservedNicks = append(c.ReservedNicks, strings.Fields(value)...)
 	default:
 		return fmt.Errorf("unknown setting %q", key)
 	}
@@ -190,6 +214,13 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("no listen address; add for example \"listen [::]:6667\"")
 	case c.HasTLS() && (c.TLSCert == "" || c.TLSKey == ""):
 		return fmt.Errorf("listen-tls needs tls-cert and tls-key")
+	case c.AutoHiddenHost && c.CloakKey == "":
+		return fmt.Errorf("auto-hidden-host needs cloak-key")
+	case strings.ContainsAny(c.HiddenHostSuffix, " !@*?"):
+		return fmt.Errorf("hidden-host-suffix %q must be a host name", c.HiddenHostSuffix)
+	}
+	if c.HiddenHostSuffix == "" {
+		c.HiddenHostSuffix = defaultHiddenSuffix(c.ServerName)
 	}
 	seen := make(map[string]bool)
 	for _, l := range c.Listeners {
@@ -199,6 +230,15 @@ func (c *Config) Validate() error {
 		seen[l.Address] = true
 	}
 	return nil
+}
+
+// defaultHiddenSuffix makes "users.example.net" from "irc.example.net".
+func defaultHiddenSuffix(serverName string) string {
+	labels := strings.Split(strings.ToLower(serverName), ".")
+	if len(labels) > 2 {
+		labels = labels[1:]
+	}
+	return "users." + strings.Join(labels, ".")
 }
 
 func parseListener(addr string) (Listener, error) {

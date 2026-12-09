@@ -46,3 +46,37 @@ sendq           40000
 # Bytes of a client's input that may wait for flood control before the
 # client is dropped with "Excess Flood".
 recvq           2048
+
+# ---- Hidden hosts (user mode +x) ----
+#
+# With +x a user's host is hidden. Users logged in to services (once the
+# network has them) are shown as <account>.<hidden-host-suffix>, as on
+# QuakeNet. Everyone else gets a cloak: a keyed hash of the address that
+# cannot be reversed without the key but stays the same, so bans still
+# work. Bans also keep matching the real host and IP.
+#
+# The cloak key is a secret; keep it the same on every server of the
+# network and never change it, or every cloak (and every ban on one)
+# changes. Without it, +x is only available to logged-in users.
+# Make one with:  openssl rand -hex 32
+#cloak-key          <secret>
+
+# Defaults to "users." plus the server name without its first label,
+# e.g. users.example.net for irc.example.net.
+#hidden-host-suffix users.example.net
+
+# Give every user +x on connect (needs cloak-key).
+auto-hidden-host    no
+
+# ---- Reserved nicks ----
+#
+# Ordinary users cannot take the nicks of services and staff, from this
+# network or the big networks (NickServ, ChanServ, Q, X, W, OperServ,
+# IRCop, Admin, ... and the network name), any one-letter nick, anything
+# ending in "Serv", or look-alikes of these: N1ckServ, Nick_Serv, Q_, Q2
+# and Adrnin are all refused. Turn the built-in list off with:
+#builtin-reserved-nicks no
+
+# Reserve more. A plain name also reserves its look-alikes; a name with
+# * or ? is a wildcard mask. Give several per line or repeat the line.
+#reserve-nick       YourNick Ghost*Bot

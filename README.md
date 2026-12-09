@@ -31,6 +31,18 @@ roadmap below).
   `+i`, `+k`, `+l` and bans, as in ircu
 - `WHO` with ircu's WHOX (`WHO #chan %tnuhaf,123`, numeric 354), which
   QuakeNet bots rely on; `WHOIS`, `AWAY`, `ISON`, `USERHOST`
+- Hidden hosts (`+x`): logged-in users will show as
+  `account.users.example.net` once there are services, as on QuakeNet;
+  until then, and for everyone not logged in, a keyed cloak such as
+  `3F2A9C01.77B0E4D2.C1D9A6B3.IP` or `GhostNet-5A1B2C3D.dsl.example.com`.
+  Cloaks keep ban ranges usable, bans still match the real host and IP,
+  and the real address cannot be found with `WHO`. Optional `+x` for
+  everyone on connect. As in ircu, `+x` cannot be removed.
+- Reserved nicks: services and staff nicks from QuakeNet, Undernet,
+  Libera, OFTC, DALnet, GameSurge and others (NickServ, ChanServ, Q, X,
+  W, OperServ, IRCop, Admin, ...), every one-letter nick, anything ending
+  in "Serv", the network's own name, and look-alikes (`N1ckServ`,
+  `Nick_Serv`, `Q_`, `Q2`, `Adrnin`); more can be added in the config
 - QuakeNet limits in the `005` lines: 20 channels, 45 bans, 6 modes per
   command, topics and kicks up to 250 characters, channel names up to 200
 - ircu rules: rfc1459 case mapping, nick rules, long nicks cut to `NICKLEN`
@@ -95,6 +107,7 @@ works and is made the same on Linux and the other BSDs.
 cmd/ghostircd/      the program: flags, signals
 internal/config/    the config file
 internal/irc/       protocol: message parsing, case mapping, masks, numerics
+internal/nickres/   reserved nicks and look-alike detection
 internal/server/    listeners, connections, flood control, commands;
                     channel.go and channel_cmds.go for channels,
                     query_cmds.go for WHO/WHOIS/AWAY/ISON/USERHOST
@@ -104,8 +117,8 @@ contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
 ## Roadmap
 
 1. ~~Channels~~ (done)
-2. QuakeNet behaviour: target change limits (numeric 439), `+x` hidden
-   hosts for authed users, reconnect throttling
+2. QuakeNet behaviour: target change limits (numeric 439), reconnect
+   throttling (hidden hosts are done; account hosts come with services)
 3. Operators: `OPER`, `KILL`, G-lines, server notices
 4. Server-to-server links, so several servers form one network, and a
    link for services (a Q-style channel service)

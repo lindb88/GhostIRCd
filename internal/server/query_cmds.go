@@ -100,6 +100,9 @@ func (c *Client) handleWhois(m irc.Message) {
 		}
 
 		c.numeric(irc.RPL_WHOISSERVER, t.nick, s.cfg.ServerName, s.cfg.Description)
+		if t == c && t.hidden {
+			c.numeric(irc.RPL_WHOISACTUALLY, t.nick, t.user+"@"+t.realHost, displayIP(t.ip), "Actual user@host, Actual IP")
+		}
 		if t.away != "" {
 			c.numeric(irc.RPL_AWAY, t.nick, t.away)
 		}
@@ -148,7 +151,9 @@ func parseWho(params []string) whoQuery {
 	return q
 }
 
-func (q whoQuery) matches(t *Client, server string) bool {
+// matches reports whether t fits the mask. Only users themselves can be
+// found by their real host or IP: anything else would undo +x.
+func (q whoQuery) matches(t *Client, self bool, server string) bool {
 	if q.mask == "*" {
 		return true
 	}
@@ -165,7 +170,13 @@ func (q whoQuery) matches(t *Client, server string) bool {
 			v = t.user
 		case 'h':
 			v = t.host
+			if self && irc.Match(q.mask, t.realHost) {
+				return true
+			}
 		case 'i':
+			if !self {
+				continue
+			}
 			v = displayIP(t.ip)
 		case 's':
 			v = server
@@ -209,7 +220,7 @@ func (c *Client) handleWho(m irc.Message) {
 			if !t.registered || (t.invisible && t != c && !sharesChannelLocked(c, t)) {
 				continue
 			}
-			if q.matches(t, s.cfg.ServerName) {
+			if q.matches(t, t == c, s.cfg.ServerName) {
 				c.whoReplyLocked(q, nil, t)
 				n++
 			}

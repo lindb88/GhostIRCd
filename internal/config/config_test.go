@@ -88,3 +88,37 @@ func TestParseErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestHiddenHostAndReservedSettings(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`
+name irc.ghost.example.org
+listen 0.0.0.0:6667
+cloak-key 0123456789abcdef0123
+auto-hidden-host yes
+reserve-nick Lindb88 Ghost*Bot
+reserve-nick Boss
+builtin-reserved-nicks no
+`), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HiddenHostSuffix != "users.ghost.example.org" {
+		t.Errorf("default suffix = %q", cfg.HiddenHostSuffix)
+	}
+	if !cfg.AutoHiddenHost || cfg.BuiltinReservedNicks || len(cfg.ReservedNicks) != 3 {
+		t.Errorf("settings not applied: %+v", cfg)
+	}
+	if Defaults().BuiltinReservedNicks != true {
+		t.Error("builtin reserved nicks should be on by default")
+	}
+
+	for name, text := range map[string]string{
+		"short key":    "name irc.t.net\nlisten 0.0.0.0:6667\ncloak-key abc",
+		"auto, no key": "name irc.t.net\nlisten 0.0.0.0:6667\nauto-hidden-host yes",
+		"bad suffix":   "name irc.t.net\nlisten 0.0.0.0:6667\nhidden-host-suffix *.x",
+	} {
+		if _, err := Parse(strings.NewReader(text), ""); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}

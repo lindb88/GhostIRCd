@@ -49,7 +49,8 @@ type Client struct {
 	s         *Server
 	conn      net.Conn
 	ip        string
-	host      string
+	host      string // the host others see: realHost, or the hidden host with +x
+	realHost  string // from DNS, or the IP
 	secure    bool
 	tlsState  tls.ConnectionState
 	certFP    string
@@ -63,6 +64,8 @@ type Client struct {
 	realname       string
 	registered     bool
 	invisible      bool
+	hidden         bool   // user mode +x
+	account        string // set by services, once there are any
 	away           string
 	channels       map[*Channel]struct{}
 	invites        map[*Channel]struct{}
@@ -94,6 +97,7 @@ func newClient(s *Server, conn net.Conn, ip string, secure bool) *Client {
 		conn:       conn,
 		ip:         ip,
 		host:       displayIP(ip),
+		realHost:   displayIP(ip),
 		secure:     secure,
 		connected:  now,
 		lastActive: now,
@@ -172,7 +176,7 @@ func (c *Client) run() {
 	if c.s.cfg.ResolveHostnames {
 		c.notice("AUTH", "*** Looking up your hostname")
 		if host, ok := c.lookupHost(); ok {
-			c.host = host
+			c.host, c.realHost = host, host
 			c.notice("AUTH", "*** Found your hostname")
 		} else {
 			c.notice("AUTH", "*** Couldn't look up your hostname")

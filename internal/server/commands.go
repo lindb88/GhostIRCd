@@ -133,6 +133,11 @@ func (c *Client) handleNick(m irc.Message) {
 	if nick == c.nick {
 		return
 	}
+	// A reserved nick may still change case, should it ever be held.
+	if c.s.reserved.Reserved(nick) && !irc.Equal(nick, c.nick) {
+		c.numeric(irc.ERR_ERRONEUSNICKNAME, nick, "Nickname is reserved")
+		return
+	}
 	s := c.s
 	s.mu.Lock()
 	oldPrefix := c.prefix()
@@ -201,7 +206,7 @@ func (c *Client) handleMode(m irc.Message) {
 		c.numeric(irc.RPL_UMODEIS, c.modeString())
 		return
 	}
-	adding, unknown := true, false
+	adding, unknown, hostChanged := true, false, false
 	var added, removed strings.Builder
 	for _, ch := range m.Params[1] {
 		switch ch {
@@ -213,6 +218,20 @@ func (c *Client) handleMode(m irc.Message) {
 			if c.invisible != adding {
 				c.s.setInvisible(c, adding)
 				userModeChange(&added, &removed, adding, 'i')
+			}
+		case 'x':
+			// As in ircu, a hidden host cannot be shown again with -x.
+			if adding && !c.hidden {
+				s := c.s
+				s.mu.Lock()
+				ok := s.hideHostLocked(c)
+				s.mu.Unlock()
+				if ok {
+					userModeChange(&added, &removed, true, 'x')
+					hostChanged = true
+				} else {
+					c.notice(c.nick, "*** Hidden hosts are not enabled on this server")
+				}
 			}
 		case 'w':
 			if c.wallops != adding {
@@ -232,6 +251,9 @@ func (c *Client) handleMode(m irc.Message) {
 	}
 	if change != "" {
 		c.send(irc.Message{Source: c.nick, Command: "MODE", Params: []string{c.nick, change}})
+	}
+	if hostChanged {
+		c.numeric(irc.RPL_HOSTHIDDEN, c.host, "is now your hidden host")
 	}
 	if unknown {
 		c.numeric(irc.ERR_UMODEUNKNOWNFLAG, "Unknown MODE flag")
@@ -254,6 +276,9 @@ func (c *Client) modeString() string {
 	if c.wallops {
 		s += "w"
 	}
+	if c.hidden {
+		s += "x"
+	}
 	return s
 }
 
@@ -271,6 +296,11 @@ func (c *Client) tryRegister() {
 	if c.registered || c.nick == "" || c.user == "" || c.capNegotiating {
 		return
 	}
+	if c.s.cfg.AutoHiddenHost {
+		c.s.mu.Lock()
+		c.s.hideHostLocked(c)
+		c.s.mu.Unlock()
+	}
 	c.s.markRegistered(c)
 	c.s.log.Printf("registered %s (%s)", c.prefix(), c.ip)
 
@@ -278,10 +308,14 @@ func (c *Client) tryRegister() {
 	c.numeric(irc.RPL_WELCOME, fmt.Sprintf("Welcome to the %s IRC Network, %s", cfg.Network, c.prefix()))
 	c.numeric(irc.RPL_YOURHOST, fmt.Sprintf("Your host is %s, running version %s", cfg.ServerName, version.String()))
 	c.numeric(irc.RPL_CREATED, "This server was created "+c.s.created.Format("Mon Jan 2 2006 at 15:04:05 MST"))
-	c.numeric(irc.RPL_MYINFO, cfg.ServerName, version.String(), "iw", "biklmnopstv", "bklov")
+	c.numeric(irc.RPL_MYINFO, cfg.ServerName, version.String(), "iwx", "biklmnopstv", "bklov")
 	c.sendISupport()
 	c.sendLusers()
 	c.sendMOTD()
+	if c.hidden {
+		c.send(irc.Message{Source: c.nick, Command: "MODE", Params: []string{c.nick, "+x"}})
+		c.numeric(irc.RPL_HOSTHIDDEN, c.host, "is now your hidden host")
+	}
 	if c.secure {
 		c.notice(c.nick, fmt.Sprintf("*** You are connected with %s (%s)",
 			tls.VersionName(c.tlsState.Version), tls.CipherSuiteName(c.tlsState.CipherSuite)))

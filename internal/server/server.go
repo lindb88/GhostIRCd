@@ -16,6 +16,7 @@ import (
 
 	"github.com/lindb88/GhostIRCd/internal/config"
 	"github.com/lindb88/GhostIRCd/internal/irc"
+	"github.com/lindb88/GhostIRCd/internal/nickres"
 )
 
 type listener struct {
@@ -25,9 +26,10 @@ type listener struct {
 
 // Server is a running IRC server.
 type Server struct {
-	cfg     *config.Config
-	log     *log.Logger
-	created time.Time
+	cfg      *config.Config
+	log      *log.Logger
+	created  time.Time
+	reserved *nickres.Checker
 
 	cert atomic.Pointer[tls.Certificate]
 	motd atomic.Pointer[[]string]
@@ -65,6 +67,7 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 		perIP:    make(map[string]int),
 		quit:     make(chan struct{}),
 		floodLag: lagPerCommand,
+		reserved: nickres.New(cfg.BuiltinReservedNicks, cfg.Network, cfg.ReservedNicks),
 	}
 	if err := s.Reload(); err != nil {
 		return nil, err

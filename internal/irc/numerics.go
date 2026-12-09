@@ -23,6 +23,8 @@ const (
 	RPL_WHOISSERVER      = "312"
 	RPL_ENDOFWHO         = "315"
 	RPL_WHOISIDLE        = "317"
+	RPL_WHOISACTUALLY    = "338"
+	RPL_HOSTHIDDEN       = "396"
 	RPL_ENDOFWHOIS       = "318"
 	RPL_WHOISCHANNELS    = "319"
 	RPL_LISTSTART        = "321"

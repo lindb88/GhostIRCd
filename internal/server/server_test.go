@@ -170,7 +170,7 @@ func TestRegistration(t *testing.T) {
 		t.Errorf("PONG = %+v", p)
 	}
 
-	c.send("MODE Alice +ix")
+	c.send("MODE Alice +iz")
 	if m := c.expect("MODE"); m.Params[1] != "+i" {
 		t.Errorf("MODE = %+v", m)
 	}

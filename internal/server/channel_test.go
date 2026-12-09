@@ -370,7 +370,7 @@ func TestConcurrentChannels(t *testing.T) {
 				return
 			}
 			defer c.Close()
-			nick := fmt.Sprintf("u%d", i)
+			nick := fmt.Sprintf("user%d", i)
 			fmt.Fprintf(c, "NICK %s\r\nUSER %s 0 * :x\r\nJOIN #busy,#side%d\r\n", nick, nick, i%3)
 			for j := 0; j < 10; j++ {
 				fmt.Fprintf(c, "PRIVMSG #busy :msg %d\r\nNAMES #busy\r\nWHO #busy %%nf\r\n", j)
