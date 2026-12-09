@@ -135,9 +135,12 @@ func (c *Client) run() {
 			close(c.final)
 			<-c.writerDone
 		}
-		c.conn.Close()
 		c.s.removeClient(c)
 		c.s.log.Printf("disconnected %s (%s): %s", c.describe(), c.ip, c.quitReason)
+		if writerStarted {
+			c.lingerClose()
+		}
+		c.conn.Close()
 	}()
 
 	if tc, ok := c.conn.(*tls.Conn); ok {
@@ -314,6 +317,24 @@ func (c *Client) flush(timeout time.Duration) error {
 	nb := net.Buffers(bufs)
 	_, err := nb.WriteTo(c.conn)
 	return err
+}
+
+// lingerClose ends the connection gently. Closing a socket that still has
+// unread input makes the kernel send a reset, which can destroy the
+// client's copy of the final ERROR line before it is read (a flooding
+// client then never learns why it was dropped). So the write side is shut
+// first, and input is read and thrown away for a moment before the close.
+func (c *Client) lingerClose() {
+	cw, ok := c.conn.(interface{ CloseWrite() error })
+	if !ok {
+		return
+	}
+	c.conn.SetWriteDeadline(time.Now().Add(time.Second))
+	if cw.CloseWrite() != nil {
+		return
+	}
+	c.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	io.Copy(io.Discard, io.LimitReader(c.conn, 64<<10))
 }
 
 // sendLine queues one line, without CR LF, for the client.
