@@ -16,9 +16,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         go: ["1.22", stable]
+        exclude:
+          # Recent macOS refuses binaries linked by Go 1.22 (no LC_UUID).
+          - { os: macos-latest, go: "1.22" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: ${{ matrix.go }}
       - name: gofmt
@@ -40,8 +43,8 @@ jobs:
           - { goos: dragonfly, goarch: amd64 }
           - { goos: illumos, goarch: amd64 }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: stable
       - name: build
@@ -56,7 +59,7 @@ jobs:
   freebsd:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: vmactions/freebsd-vm@v1
         with:
           usesh: true
@@ -68,7 +71,7 @@ jobs:
   openbsd:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: vmactions/openbsd-vm@v1
         with:
           prepare: pkg_add go
