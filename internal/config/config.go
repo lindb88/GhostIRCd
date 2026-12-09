@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lindb88/GhostIRCd/internal/crypt"
 )
 
 // Listener is one address the server accepts connections on.
@@ -35,8 +37,18 @@ func (l Listener) Network() string {
 	return "tcp4"
 }
 
+// Oper is one operator account.
+type Oper struct {
+	Name         string
+	PasswordHash string   // SHA-512 crypt; empty if only certfp is used
+	CertFP       string   // SHA-256 of the TLS client certificate, lower-case hex; optional
+	Hosts        []string // user@host masks the oper may connect from
+}
+
 // Config is the server configuration.
 type Config struct {
+	Path string // the file it was loaded from, for REHASH
+
 	ServerName  string
 	Network     string
 	Description string
@@ -64,6 +76,9 @@ type Config struct {
 	// Nicks ordinary users may not take.
 	BuiltinReservedNicks bool
 	ReservedNicks        []string
+
+	Opers     []Oper
+	GlineFile string // where G-lines are kept across restarts; empty keeps them in memory only
 }
 
 // Defaults returns a Config with every optional setting at its default.
@@ -110,6 +125,7 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	cfg.Path = path
 	return cfg, nil
 }
 
@@ -210,6 +226,19 @@ func (c *Config) set(key, value, baseDir string) error {
 		c.BuiltinReservedNicks, err = parseBool(value)
 	case "reserve-nick":
 		c.ReservedNicks = append(c.ReservedNicks, strings.Fields(value)...)
+	case "oper":
+		o, oerr := parseOper(value)
+		if oerr != nil {
+			return oerr
+		}
+		for _, other := range c.Opers {
+			if strings.EqualFold(other.Name, o.Name) {
+				return fmt.Errorf("oper %q is given twice", o.Name)
+			}
+		}
+		c.Opers = append(c.Opers, o)
+	case "gline-file":
+		c.GlineFile = resolvePath(value, baseDir)
 	default:
 		return fmt.Errorf("unknown setting %q", key)
 	}
@@ -248,6 +277,50 @@ func (c *Config) Validate() error {
 		seen[l.Address] = true
 	}
 	return nil
+}
+
+// parseOper reads "name password=HASH certfp=FP hosts=MASK,MASK".
+func parseOper(value string) (Oper, error) {
+	fields := strings.Fields(value)
+	o := Oper{Name: fields[0]}
+	if strings.ContainsAny(o.Name, "=@!*?") {
+		return o, fmt.Errorf("oper: %q is not a name; write: oper NAME password=HASH [certfp=FP] [hosts=user@host,...]", o.Name)
+	}
+	for _, f := range fields[1:] {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok || v == "" {
+			return o, fmt.Errorf("oper %s: %q should be key=value", o.Name, f)
+		}
+		switch strings.ToLower(k) {
+		case "password":
+			if !crypt.Valid(v) {
+				return o, fmt.Errorf("oper %s: password must be a SHA-512 crypt hash ($6$...); make one with: ghostircd -mkpasswd", o.Name)
+			}
+			o.PasswordHash = v
+		case "certfp":
+			fp := strings.ToLower(strings.ReplaceAll(v, ":", ""))
+			if len(fp) != 64 || strings.Trim(fp, "0123456789abcdef") != "" {
+				return o, fmt.Errorf("oper %s: certfp must be a SHA-256 fingerprint (64 hex digits)", o.Name)
+			}
+			o.CertFP = fp
+		case "hosts":
+			for _, h := range strings.Split(v, ",") {
+				if !strings.Contains(h, "@") {
+					h = "*@" + h
+				}
+				o.Hosts = append(o.Hosts, h)
+			}
+		default:
+			return o, fmt.Errorf("oper %s: unknown field %q", o.Name, k)
+		}
+	}
+	if o.PasswordHash == "" && o.CertFP == "" {
+		return o, fmt.Errorf("oper %s: needs password=, certfp= or both", o.Name)
+	}
+	if len(o.Hosts) == 0 {
+		o.Hosts = []string{"*@*"}
+	}
+	return o, nil
 }
 
 // defaultHiddenSuffix makes "users.example.net" from "irc.example.net".

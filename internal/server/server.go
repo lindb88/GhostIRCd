@@ -27,10 +27,13 @@ type listener struct {
 
 // Server is a running IRC server.
 type Server struct {
-	cfg      *config.Config
-	log      *log.Logger
-	created  time.Time
-	reserved *nickres.Checker
+	cfg     *config.Config
+	log     *log.Logger
+	created time.Time
+
+	// Settings REHASH can change; read without Server.mu.
+	reserved atomic.Pointer[nickres.Checker]
+	opers    atomic.Pointer[[]config.Oper]
 
 	cert atomic.Pointer[tls.Certificate]
 	motd atomic.Pointer[[]string]
@@ -42,6 +45,8 @@ type Server struct {
 	hosts     map[string]*hostRecord // by hostKey
 	users     int                    // registered clients
 	invisible int
+	operCount int
+	glines    []*gline
 	maxUsers  int
 
 	floodLag      time.Duration // lag added per command; see floodWait
@@ -72,29 +77,51 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 		floodLag:      lagPerCommand,
 		throttleGrace: 2 * time.Minute,
 		targetDelay:   targetDelay,
-		reserved:      nickres.New(cfg.BuiltinReservedNicks, cfg.Network, cfg.ReservedNicks),
 	}
-	if err := s.Reload(); err != nil {
+	if err := s.apply(cfg); err != nil {
+		return nil, err
+	}
+	if err := s.loadGlines(); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// Reload reads the TLS certificate and the MOTD again. New TLS connections
-// use the new certificate; existing ones keep theirs.
+// Reload (SIGHUP or REHASH) reads the config file again and takes from it
+// the operators, the reserved nicks, the MOTD and the TLS certificate.
+// Other settings need a restart. Nothing changes if the file has an error.
+// New TLS connections use the new certificate; existing ones keep theirs.
 func (s *Server) Reload() error {
+	cfg := s.cfg
+	if s.cfg.Path != "" {
+		var err error
+		if cfg, err = config.Load(s.cfg.Path); err != nil {
+			return err
+		}
+	}
+	return s.apply(cfg)
+}
+
+func (s *Server) apply(cfg *config.Config) error {
+	var cert *tls.Certificate
 	if s.cfg.HasTLS() {
-		cert, err := tls.LoadX509KeyPair(s.cfg.TLSCert, s.cfg.TLSKey)
+		c, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
 		if err != nil {
 			return fmt.Errorf("loading TLS certificate: %w", err)
 		}
-		s.cert.Store(&cert)
+		cert = &c
 	}
-	motd, err := loadMOTD(s.cfg.MOTDFile)
+	motd, err := loadMOTD(cfg.MOTDFile)
 	if err != nil {
 		return err
 	}
+	if cert != nil {
+		s.cert.Store(cert)
+	}
 	s.motd.Store(&motd)
+	opers := cfg.Opers
+	s.opers.Store(&opers)
+	s.reserved.Store(nickres.New(cfg.BuiltinReservedNicks, s.cfg.Network, cfg.ReservedNicks))
 	return nil
 }
 
@@ -332,6 +359,9 @@ func (s *Server) removeClient(c *Client, reason string) {
 			rec.nextTarget = c.nextTarget
 		}
 	}
+	if c.oper {
+		s.operCount--
+	}
 	if c.registered {
 		s.users--
 		if c.invisible {
@@ -341,7 +371,7 @@ func (s *Server) removeClient(c *Client, reason string) {
 }
 
 type stats struct {
-	users, invisible, unknown, maxUsers, channels int
+	users, invisible, unknown, maxUsers, channels, opers int
 }
 
 func (s *Server) stats() stats {
@@ -353,6 +383,7 @@ func (s *Server) stats() stats {
 		unknown:   len(s.clients) - s.users,
 		maxUsers:  s.maxUsers,
 		channels:  len(s.channels),
+		opers:     s.operCount,
 	}
 }
 

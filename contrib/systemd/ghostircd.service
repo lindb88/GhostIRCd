@@ -10,9 +10,12 @@ User=ghostircd
 Group=ghostircd
 ExecStartPre=/usr/local/bin/ghostircd -t -config /etc/ghostircd/ghostircd.conf
 ExecStart=/usr/local/bin/ghostircd -config /etc/ghostircd/ghostircd.conf
-# Reloads the TLS certificate and the MOTD.
+# Reloads opers, reserved nicks, the MOTD and the TLS certificate.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
+# /var/lib/ghostircd, for gline-file.
+StateDirectory=ghostircd
+StateDirectoryMode=0700
 RestartSec=5s
 LimitNOFILE=65536
 

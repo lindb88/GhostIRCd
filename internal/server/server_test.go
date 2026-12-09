@@ -149,7 +149,22 @@ func (c *testClient) register(nick string) {
 	c.t.Helper()
 	c.send("NICK "+nick, "USER "+strings.ToLower(nick)+" 0 * :Test User")
 	c.expect(irc.RPL_WELCOME)
-	c.expect(irc.RPL_ENDOFMOTD)
+	c.expectEndOfMOTD()
+}
+
+// expectEndOfMOTD waits for 376, or 422 when there is no MOTD.
+func (c *testClient) expectEndOfMOTD() {
+	c.t.Helper()
+	c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		line, err := c.r.ReadString('\n')
+		if err != nil {
+			c.t.Fatalf("waiting for the end of the MOTD: %v", err)
+		}
+		if m, err := irc.Parse(line); err == nil && (m.Command == irc.RPL_ENDOFMOTD || m.Command == irc.ERR_NOMOTD) {
+			return
+		}
+	}
 }
 
 func TestRegistration(t *testing.T) {

@@ -140,3 +140,41 @@ func TestThrottleSettings(t *testing.T) {
 		}
 	}
 }
+
+const testHash = "$6$rounds=100000$pzSw1qmU2ENh8MW8$GQL0pUw.RzLArWDlg.lfHGNOckBBnSfSEBEaYXZzOKhMNVJVYiF5loenJ5irJp36n36GxTXf/xHxeDqfWFQ02."
+
+func TestOperLines(t *testing.T) {
+	fp := strings.Repeat("ab", 32)
+	cfg, err := Parse(strings.NewReader("name irc.t.net\nlisten 0.0.0.0:6667\ngline-file glines\n"+
+		"oper boss password="+testHash+" hosts=*@198.51.100.7,admin.example.net\n"+
+		"oper certy certfp="+strings.ToUpper(fp[:2])+":"+fp[2:]+"\n"), "/var/db/ghostircd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Opers) != 2 {
+		t.Fatalf("%d opers", len(cfg.Opers))
+	}
+	if o := cfg.Opers[0]; o.Name != "boss" || o.PasswordHash != testHash || len(o.Hosts) != 2 || o.Hosts[1] != "*@admin.example.net" {
+		t.Errorf("oper boss = %+v", o)
+	}
+	if o := cfg.Opers[1]; o.CertFP != fp || o.Hosts[0] != "*@*" || o.PasswordHash != "" {
+		t.Errorf("oper certy = %+v", o)
+	}
+	if cfg.GlineFile != filepath.Join("/var/db/ghostircd", "glines") {
+		t.Errorf("gline-file = %q", cfg.GlineFile)
+	}
+
+	for name, line := range map[string]string{
+		"plain password": "oper x password=secret",
+		"nothing":        "oper x hosts=*@*",
+		"bad certfp":     "oper x certfp=1234",
+		"unknown field":  "oper x password=" + testHash + " level=10",
+		"not key=value":  "oper x " + testHash,
+		"bad name":       "oper x@y password=" + testHash,
+		"twice":          "oper x password=" + testHash + "\noper X password=" + testHash,
+	} {
+		if _, err := Parse(strings.NewReader("name irc.t.net\nlisten 0.0.0.0:6667\n"+line), ""); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

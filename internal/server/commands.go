@@ -52,6 +52,12 @@ func init() {
 		"AWAY":     {fn: (*Client).handleAway},
 		"ISON":     {fn: (*Client).handleIson, minParams: 1},
 		"USERHOST": {fn: (*Client).handleUserhost, minParams: 1},
+
+		"OPER":    {fn: (*Client).handleOper, minParams: 1},
+		"KILL":    {fn: (*Client).handleKill, minParams: 1},
+		"WALLOPS": {fn: (*Client).handleWallops, minParams: 1},
+		"REHASH":  {fn: (*Client).handleRehash},
+		"GLINE":   {fn: (*Client).handleGline},
 	}
 }
 
@@ -136,7 +142,7 @@ func (c *Client) handleNick(m irc.Message) {
 		return
 	}
 	// A reserved nick may still change case, should it ever be held.
-	if c.s.reserved.Reserved(nick) && !irc.Equal(nick, c.nick) {
+	if c.s.reserved.Load().Reserved(nick) && !irc.Equal(nick, c.nick) {
 		c.numeric(irc.ERR_ERRONEUSNICKNAME, nick, "Nickname is reserved")
 		return
 	}
@@ -237,8 +243,26 @@ func (c *Client) handleMode(m irc.Message) {
 			}
 		case 'w':
 			if c.wallops != adding {
+				c.s.mu.Lock()
 				c.wallops = adding
+				c.s.mu.Unlock()
 				userModeChange(&added, &removed, adding, 'w')
+			}
+		case 'o':
+			// Only OPER gives +o; anyone can drop it.
+			if !adding && c.oper {
+				c.s.mu.Lock()
+				c.s.deoperLocked(c)
+				c.s.mu.Unlock()
+				userModeChange(&added, &removed, false, 'o')
+				userModeChange(&added, &removed, false, 's')
+			}
+		case 's':
+			if c.oper && c.snotices != adding {
+				c.s.mu.Lock()
+				c.snotices = adding
+				c.s.mu.Unlock()
+				userModeChange(&added, &removed, adding, 's')
 			}
 		default:
 			unknown = true
@@ -275,6 +299,12 @@ func (c *Client) modeString() string {
 	if c.invisible {
 		s += "i"
 	}
+	if c.oper {
+		s += "o"
+	}
+	if c.snotices {
+		s += "s"
+	}
 	if c.wallops {
 		s += "w"
 	}
@@ -303,6 +333,13 @@ func (c *Client) tryRegister() {
 		c.s.hideHostLocked(c)
 		c.s.mu.Unlock()
 	}
+	c.s.mu.Lock()
+	g := c.s.glineForLocked(c)
+	c.s.mu.Unlock()
+	if g != nil {
+		c.quit("G-lined (" + g.reason + ")")
+		return
+	}
 	c.s.markRegistered(c)
 	c.s.log.Printf("registered %s (%s)", c.prefix(), c.ip)
 
@@ -310,7 +347,7 @@ func (c *Client) tryRegister() {
 	c.numeric(irc.RPL_WELCOME, fmt.Sprintf("Welcome to the %s IRC Network, %s", cfg.Network, c.prefix()))
 	c.numeric(irc.RPL_YOURHOST, fmt.Sprintf("Your host is %s, running version %s", cfg.ServerName, version.String()))
 	c.numeric(irc.RPL_CREATED, "This server was created "+c.s.created.Format("Mon Jan 2 2006 at 15:04:05 MST"))
-	c.numeric(irc.RPL_MYINFO, cfg.ServerName, version.String(), "iwx", "biklmnopstv", "bklov")
+	c.numeric(irc.RPL_MYINFO, cfg.ServerName, version.String(), "iosw"+"x", "biklmnopstv", "bklov")
 	c.sendISupport()
 	c.sendLusers()
 	c.sendMOTD()
@@ -352,6 +389,9 @@ func (c *Client) sendLusers() {
 	st := c.s.stats()
 	c.numeric(irc.RPL_LUSERCLIENT, fmt.Sprintf("There are %d users and %d invisible on 1 servers",
 		st.users-st.invisible, st.invisible))
+	if st.opers > 0 {
+		c.numeric(irc.RPL_LUSEROP, strconv.Itoa(st.opers), "operator(s) online")
+	}
 	if st.unknown > 0 {
 		c.numeric(irc.RPL_LUSERUNKNOWN, strconv.Itoa(st.unknown), "unknown connection(s)")
 	}

@@ -57,8 +57,9 @@ type Client struct {
 	certFP    string
 	connected time.Time
 
-	// client goroutine. nick, registered, invisible, away, channels,
-	// invites and idleSince are only changed while holding Server.mu,
+	// client goroutine. nick, registered, invisible, oper, snotices,
+	// wallops, away, channels, invites and idleSince are only changed
+	// while holding Server.mu,
 	// because other clients' goroutines read them.
 	nick           string
 	user           string
@@ -66,6 +67,10 @@ type Client struct {
 	registered     bool
 	invisible      bool
 	hidden         bool   // user mode +x
+	oper           bool   // user mode +o
+	operName       string // the oper line used
+	snotices       bool   // user mode +s: server notices (operators only)
+	failedOpers    int
 	account        string // set by services, once there are any
 	away           string
 	channels       map[*Channel]struct{}
@@ -233,7 +238,7 @@ func (c *Client) floodWait(n int) bool {
 		c.lag = now
 	}
 	wait := c.lag.Sub(now) - lagBurst
-	if c.s.floodLag == 0 {
+	if c.s.floodLag == 0 || c.oper {
 		return true
 	}
 	c.lag = c.lag.Add(c.s.floodLag + time.Duration(n/120)*time.Second)

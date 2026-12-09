@@ -46,11 +46,14 @@ func (c *Client) handleUserhost(m irc.Message) {
 			break
 		}
 		if t := s.clientLocked(nick); t != nil {
-			away := "+"
+			away, oper := "+", ""
 			if t.away != "" {
 				away = "-"
 			}
-			replies = append(replies, t.nick+"="+away+t.user+"@"+t.host)
+			if t.oper {
+				oper = "*"
+			}
+			replies = append(replies, t.nick+oper+"="+away+t.user+"@"+t.host)
 		}
 	}
 	c.numeric(irc.RPL_USERHOST, strings.Join(replies, " "))
@@ -84,7 +87,7 @@ func (c *Client) handleWhois(m irc.Message) {
 		size := 0
 		room := maxBodyBytes - 2 - len(s.cfg.ServerName) - len(c.nick) - len(t.nick) - 12
 		for ch := range t.channels {
-			if _, on := ch.members[c]; ch.hidden() && !on && t != c {
+			if _, on := ch.members[c]; ch.hidden() && !on && t != c && !c.oper {
 				continue
 			}
 			name := ch.statusPrefix(t) + ch.name
@@ -100,7 +103,10 @@ func (c *Client) handleWhois(m irc.Message) {
 		}
 
 		c.numeric(irc.RPL_WHOISSERVER, t.nick, s.cfg.ServerName, s.cfg.Description)
-		if t == c && t.hidden {
+		if t.oper {
+			c.numeric(irc.RPL_WHOISOPERATOR, t.nick, "is an IRC Operator")
+		}
+		if (t == c && t.hidden) || c.oper {
 			c.numeric(irc.RPL_WHOISACTUALLY, t.nick, t.user+"@"+t.realHost, displayIP(t.ip), "Actual user@host, Actual IP")
 		}
 		if t.away != "" {
@@ -154,6 +160,9 @@ func parseWho(params []string) whoQuery {
 // matches reports whether t fits the mask. Only users themselves can be
 // found by their real host or IP: anything else would undo +x.
 func (q whoQuery) matches(t *Client, self bool, server string) bool {
+	if q.opersOnly && !t.oper {
+		return false
+	}
 	if q.mask == "*" {
 		return true
 	}
@@ -200,11 +209,11 @@ func (c *Client) handleWho(m irc.Message) {
 
 	n := 0
 	if irc.IsChannel(q.mask) {
-		if ch := s.channelLocked(q.mask); ch != nil && !q.opersOnly {
+		if ch := s.channelLocked(q.mask); ch != nil {
 			_, on := ch.members[c]
 			if on || !ch.hidden() {
 				for t := range ch.members {
-					if !on && t.invisible {
+					if (!on && t.invisible) || (q.opersOnly && !t.oper) {
 						continue
 					}
 					c.whoReplyLocked(q, ch, t)
@@ -212,7 +221,7 @@ func (c *Client) handleWho(m irc.Message) {
 				}
 			}
 		}
-	} else if !q.opersOnly { // there are no operators yet
+	} else {
 		for _, t := range s.nicks {
 			if n >= maxWhoReplies {
 				break
@@ -220,7 +229,8 @@ func (c *Client) handleWho(m irc.Message) {
 			if !t.registered || (t.invisible && t != c && !sharesChannelLocked(c, t)) {
 				continue
 			}
-			if q.matches(t, t == c, s.cfg.ServerName) {
+			// Operators can find users by their real host and IP.
+			if q.matches(t, t == c || c.oper, s.cfg.ServerName) {
 				c.whoReplyLocked(q, nil, t)
 				n++
 			}
@@ -235,6 +245,9 @@ func (c *Client) whoReplyLocked(q whoQuery, ch *Channel, t *Client) {
 	flags := "H"
 	if t.away != "" {
 		flags = "G"
+	}
+	if t.oper {
+		flags += "*"
 	}
 	if ch != nil {
 		chanName = ch.name
@@ -263,7 +276,7 @@ func (c *Client) whoReplyLocked(q whoQuery, ch *Channel, t *Client) {
 			out = append(out, t.user)
 		case 'i':
 			ip := "255.255.255.255" // only shown to the user themselves
-			if t == c {
+			if t == c || c.oper {
 				ip = displayIP(t.ip)
 			}
 			out = append(out, ip)

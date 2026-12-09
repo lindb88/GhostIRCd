@@ -57,7 +57,7 @@ func (s *Server) startTargets(now time.Time, rec *hostRecord) time.Time {
 // sends 439, unless quiet is set (for NOTICE).
 func (c *Client) checkTarget(target string, free, quiet bool) bool {
 	delay := c.s.targetDelay
-	if delay == 0 {
+	if delay == 0 || c.oper {
 		return true
 	}
 	key := irc.Fold(target)
@@ -107,6 +107,7 @@ func (s *Server) housekeeping() {
 			return
 		case now := <-t.C:
 			s.mu.Lock()
+			s.expireGlinesLocked(now)
 			for k, r := range s.hosts {
 				if r.conns <= 0 && now.Sub(r.lastAttempt) > s.cfg.ThrottlePeriod &&
 					!r.nextTarget.After(now.Add(-s.targetDelay*(startTargets-1))) {

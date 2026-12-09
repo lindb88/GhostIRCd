@@ -91,3 +91,35 @@ auto-hidden-host    no
 # Reserve more. A plain name also reserves its look-alikes; a name with
 # * or ? is a wildcard mask. Give several per line or repeat the line.
 #reserve-nick       YourNick Ghost*Bot
+
+# ---- Operators ----
+#
+#   oper NAME password=HASH [certfp=FINGERPRINT] [hosts=user@host,...]
+#
+# The password is stored as a SHA-512 crypt hash. Make one with
+#   ghostircd -mkpasswd
+# (or "openssl passwd -6", or "mkpasswd -m sha-512" on Linux).
+#
+# certfp is the SHA-256 fingerprint of a TLS client certificate; with it,
+# OPER only works over TLS with that certificate. Users see their own
+# fingerprint in a notice when they connect with one. Give both password
+# and certfp so that neither alone is enough, or certfp alone to oper up
+# with just "OPER NAME".
+#
+# hosts limits where the oper may connect from (user@host or a host; the
+# real host or IP, wildcards allowed); the default is anywhere.
+# Three failed OPER attempts disconnect the client, and every failure is
+# shown to the operators online.
+#
+# Operators get +o and server notices (+s), see real hosts and IPs, are
+# not held back by flood control or target limits, and can use KILL,
+# GLINE, WALLOPS and REHASH.
+#oper   lindb88 password=$6$rounds=100000$... certfp=ab12... hosts=*@203.0.113.7
+
+# ---- G-lines ----
+#
+# Where G-lines are kept so they survive restarts. Without it they are lost
+# when the server stops. The directory must be writable by the server
+# (e.g. /var/lib/ghostircd on Linux, /var/db/ghostircd on the BSDs).
+#gline-file     /var/db/ghostircd/glines
+

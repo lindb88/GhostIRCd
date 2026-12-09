@@ -2,13 +2,18 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
+
+	"github.com/lindb88/GhostIRCd/internal/crypt"
 
 	"github.com/lindb88/GhostIRCd/internal/config"
 	"github.com/lindb88/GhostIRCd/internal/server"
@@ -31,7 +36,16 @@ func main() {
 	configPath := flag.String("config", defaultConfigPath(), "path to the configuration file")
 	checkOnly := flag.Bool("t", false, "check the configuration and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	mkpasswd := flag.Bool("mkpasswd", false, "hash a password for an oper line and exit")
 	flag.Parse()
+
+	if *mkpasswd {
+		if err := makePassword(); err != nil {
+			fmt.Fprintln(os.Stderr, "ghostircd:", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *showVersion {
 		fmt.Printf("%s (%s %s/%s)\n", version.String(), runtime.Version(), runtime.GOOS, runtime.GOARCH)
@@ -64,7 +78,7 @@ func main() {
 			if err := srv.Reload(); err != nil {
 				logger.Printf("reload failed, keeping the old settings: %v", err)
 			} else {
-				logger.Print("reloaded TLS certificate and MOTD")
+				logger.Print("reloaded opers, reserved nicks, MOTD and TLS certificate")
 			}
 			continue
 		}
@@ -72,4 +86,58 @@ func main() {
 		srv.Shutdown("Server shutting down")
 		return
 	}
+}
+
+// makePassword reads a password (twice, without echo, on a terminal) and
+// prints its SHA-512 crypt hash for an oper line.
+func makePassword() error {
+	tty := false
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		tty = true
+	}
+	in := bufio.NewReader(os.Stdin)
+	read := func(prompt string) (string, error) {
+		if tty {
+			fmt.Fprint(os.Stderr, prompt)
+			stty("-echo")
+			defer func() {
+				stty("echo")
+				fmt.Fprintln(os.Stderr)
+			}()
+		}
+		line, err := in.ReadString('\n')
+		if err != nil && line == "" {
+			return "", fmt.Errorf("no password given")
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+	pw, err := read("Password: ")
+	if err != nil {
+		return err
+	}
+	if pw == "" {
+		return fmt.Errorf("empty password")
+	}
+	if tty {
+		again, err := read("Again: ")
+		if err != nil {
+			return err
+		}
+		if again != pw {
+			return fmt.Errorf("the passwords differ")
+		}
+	}
+	h, err := crypt.Hash(pw)
+	if err != nil {
+		return err
+	}
+	fmt.Println(h)
+	return nil
+}
+
+// stty turns terminal echo on or off; it works on Linux, the BSDs and macOS.
+func stty(arg string) {
+	cmd := exec.Command("stty", arg)
+	cmd.Stdin = os.Stdin
+	cmd.Run()
 }

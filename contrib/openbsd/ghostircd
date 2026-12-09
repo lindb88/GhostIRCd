@@ -4,7 +4,7 @@
 #
 #   rcctl enable ghostircd
 #   rcctl start ghostircd
-#   rcctl reload ghostircd     # reloads the TLS certificate and the MOTD
+#   rcctl reload ghostircd     # reloads opers, reserved nicks, MOTD and TLS cert
 #
 # The user is created with:
 #   useradd -s /sbin/nologin -d /var/empty -L daemon _ghostircd

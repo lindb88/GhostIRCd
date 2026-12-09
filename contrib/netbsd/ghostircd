@@ -8,7 +8,7 @@
 #
 #   ghostircd=YES
 #
-# "service ghostircd reload" reloads the TLS certificate and the MOTD.
+# "service ghostircd reload" reloads opers, reserved nicks, MOTD and TLS certificate.
 # Logs go to syslog with the tag "ghostircd".
 
 $_rc_subr_loaded . /etc/rc.subr
