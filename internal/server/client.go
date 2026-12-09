@@ -49,6 +49,7 @@ type Client struct {
 	s         *Server
 	conn      net.Conn
 	ip        string
+	hostKey   string // see Server.hostKey
 	host      string // the host others see: realHost, or the hidden host with +x
 	realHost  string // from DNS, or the IP
 	secure    bool
@@ -73,6 +74,8 @@ type Client struct {
 	wallops        bool
 	capNegotiating bool
 	lastActive     time.Time
+	targets        []string  // recent targets, newest first (see checkTarget)
+	nextTarget     time.Time // when the next new target is earned
 	pingSent       bool
 	lag            time.Time
 

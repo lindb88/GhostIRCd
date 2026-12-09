@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -36,14 +37,16 @@ type Server struct {
 
 	mu        sync.Mutex
 	clients   map[*Client]struct{}
-	nicks     map[string]*Client  // by folded nick
-	channels  map[string]*Channel // by folded name
-	perIP     map[string]int
-	users     int // registered clients
+	nicks     map[string]*Client     // by folded nick
+	channels  map[string]*Channel    // by folded name
+	hosts     map[string]*hostRecord // by hostKey
+	users     int                    // registered clients
 	invisible int
 	maxUsers  int
 
-	floodLag time.Duration // lag added per command; see floodWait
+	floodLag      time.Duration // lag added per command; see floodWait
+	throttleGrace time.Duration // no reconnect throttling this long after start
+	targetDelay   time.Duration // see checkTarget; 0 turns target limits off
 
 	listeners      []listener
 	quit           chan struct{}
@@ -58,16 +61,18 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 		logger = log.New(os.Stderr, "", log.LstdFlags)
 	}
 	s := &Server{
-		cfg:      cfg,
-		log:      logger,
-		created:  time.Now(),
-		clients:  make(map[*Client]struct{}),
-		nicks:    make(map[string]*Client),
-		channels: make(map[string]*Channel),
-		perIP:    make(map[string]int),
-		quit:     make(chan struct{}),
-		floodLag: lagPerCommand,
-		reserved: nickres.New(cfg.BuiltinReservedNicks, cfg.Network, cfg.ReservedNicks),
+		cfg:           cfg,
+		log:           logger,
+		created:       time.Now(),
+		clients:       make(map[*Client]struct{}),
+		nicks:         make(map[string]*Client),
+		channels:      make(map[string]*Channel),
+		hosts:         make(map[string]*hostRecord),
+		quit:          make(chan struct{}),
+		floodLag:      lagPerCommand,
+		throttleGrace: 2 * time.Minute,
+		targetDelay:   targetDelay,
+		reserved:      nickres.New(cfg.BuiltinReservedNicks, cfg.Network, cfg.ReservedNicks),
 	}
 	if err := s.Reload(); err != nil {
 		return nil, err
@@ -144,6 +149,8 @@ func (s *Server) Start() error {
 		s.wg.Add(1)
 		go s.acceptLoop(l)
 	}
+	s.wg.Add(1)
+	go s.housekeeping()
 	return nil
 }
 
@@ -183,6 +190,8 @@ func (s *Server) acceptLoop(l listener) {
 
 func (s *Server) addConn(conn net.Conn, secure bool) {
 	ip := remoteIP(conn)
+	key := s.hostKey(ip)
+	now := time.Now()
 	s.mu.Lock()
 	select {
 	case <-s.quit:
@@ -191,18 +200,42 @@ func (s *Server) addConn(conn net.Conn, secure bool) {
 		return
 	default:
 	}
-	if s.cfg.MaxPerIP > 0 && s.perIP[ip] >= s.cfg.MaxPerIP {
+	rec := s.hosts[key]
+	if rec == nil {
+		rec = &hostRecord{}
+		s.hosts[key] = rec
+	}
+
+	// Reconnect throttling, as ircu's IPcheck: more than ThrottleCount
+	// attempts without a quiet ThrottlePeriod between them are refused.
+	// Not in the first minutes after start, when everyone reconnects.
+	if now.Sub(rec.lastAttempt) > s.cfg.ThrottlePeriod {
+		rec.attempts = 0
+	}
+	rec.attempts++
+	rec.lastAttempt = now
+	reject, why := "", ""
+	switch {
+	case s.cfg.ThrottleCount > 0 && rec.attempts > s.cfg.ThrottleCount && now.Sub(s.created) >= s.throttleGrace:
+		reject, why = "ERROR :Your host is trying to (re)connect too fast -- throttled", "throttled"
+	case s.cfg.MaxPerIP > 0 && rec.conns >= s.cfg.MaxPerIP:
+		reject = fmt.Sprintf("ERROR :Closing Link: [%s] (Too many connections from your host)", ip)
+		why = "too many connections"
+	}
+	if reject != "" {
 		s.mu.Unlock()
-		s.log.Printf("refused %s: too many connections", ip)
+		s.log.Printf("refused %s (%s): %s", ip, key, why)
 		go func() {
 			conn.SetDeadline(time.Now().Add(5 * time.Second))
-			fmt.Fprintf(conn, "ERROR :Closing Link: [%s] (Too many connections from your host)\r\n", ip)
+			io.WriteString(conn, reject+"\r\n")
 			conn.Close()
 		}()
 		return
 	}
-	s.perIP[ip]++
+	rec.conns++
 	c := newClient(s, conn, ip, secure)
+	c.hostKey = key
+	c.nextTarget = s.startTargets(now, rec)
 	s.clients[c] = struct{}{}
 	s.wg.Add(1)
 	s.mu.Unlock()
@@ -291,8 +324,13 @@ func (s *Server) removeClient(c *Client, reason string) {
 	if c.nick != "" && s.nicks[irc.Fold(c.nick)] == c {
 		delete(s.nicks, irc.Fold(c.nick))
 	}
-	if s.perIP[c.ip]--; s.perIP[c.ip] <= 0 {
-		delete(s.perIP, c.ip)
+	if rec := s.hosts[c.hostKey]; rec != nil {
+		rec.conns--
+		// Target limits carry over to the next connection from the host,
+		// so reconnecting is no way to get new targets.
+		if c.nextTarget.After(rec.nextTarget) {
+			rec.nextTarget = c.nextTarget
+		}
 	}
 	if c.registered {
 		s.users--

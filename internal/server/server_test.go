@@ -28,10 +28,13 @@ import (
 // is off, so tests can send many commands quickly.
 func testServer(t *testing.T, edit func(*config.Config)) *Server {
 	t.Helper()
-	return newTestServer(t, edit, 0)
+	return newTestServer(t, edit, func(s *Server) { s.floodLag = 0 })
 }
 
-func newTestServer(t *testing.T, edit func(*config.Config), floodLag time.Duration) *Server {
+// newTestServer is testServer with the server's own settings (flood
+// control, throttling grace, target limits) left as they are, apart from
+// what tweak changes.
+func newTestServer(t *testing.T, edit func(*config.Config), tweak func(*Server)) *Server {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := config.Defaults()
@@ -56,7 +59,9 @@ func newTestServer(t *testing.T, edit func(*config.Config), floodLag time.Durati
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.floodLag = floodLag
+	if tweak != nil {
+		tweak(s)
+	}
 	if err := s.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +287,7 @@ func TestMaxPerIP(t *testing.T) {
 }
 
 func TestExcessFlood(t *testing.T) {
-	s := newTestServer(t, func(c *config.Config) { c.RecvQ = 512 }, lagPerCommand)
+	s := newTestServer(t, func(c *config.Config) { c.RecvQ = 512 }, nil)
 	c := dial(t, s.Addrs()[0], false)
 	c.register("Flooder")
 	go func() {

@@ -122,3 +122,21 @@ builtin-reserved-nicks no
 		}
 	}
 }
+
+func TestThrottleSettings(t *testing.T) {
+	cfg, err := Parse(strings.NewReader("name irc.t.net\nlisten 0.0.0.0:6667\nthrottle-count 0\nthrottle-period 90s\nipv6-prefix 48"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ThrottleCount != 0 || cfg.ThrottlePeriod != 90*time.Second || cfg.IPv6Prefix != 48 {
+		t.Errorf("settings not applied: %+v", cfg)
+	}
+	if d := Defaults(); d.ThrottleCount != 4 || d.ThrottlePeriod != 40*time.Second || d.IPv6Prefix != 64 {
+		t.Errorf("defaults: %+v", d)
+	}
+	for _, bad := range []string{"ipv6-prefix 16", "ipv6-prefix 129", "throttle-period 0s", "throttle-count -1"} {
+		if _, err := Parse(strings.NewReader("name irc.t.net\nlisten 0.0.0.0:6667\n"+bad), ""); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

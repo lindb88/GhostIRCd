@@ -61,6 +61,10 @@ func (c *Client) joinLocked(name, key string) {
 	}
 
 	creating := ch == nil
+	// Joining an existing channel uses a target; creating one does not.
+	if !c.checkTarget(name, creating, false) {
+		return
+	}
 	if creating {
 		ch = newChannel(name)
 		s.channels[irc.Fold(name)] = ch
@@ -182,6 +186,9 @@ func (c *Client) message(m irc.Message, notice bool) {
 				errorf(irc.ERR_CANNOTSENDTOCHAN, ch.name, "Cannot send to channel")
 				continue
 			}
+			if !c.checkTarget(ch.name, false, notice) {
+				continue
+			}
 			line := c.from(m.Command, status+ch.name, text).String()
 			for mc, mem := range ch.members {
 				if mc == c || (status == "@" && !mem.op) || (status == "+" && !mem.op && !mem.voice) {
@@ -197,10 +204,59 @@ func (c *Client) message(m irc.Message, notice bool) {
 			errorf(irc.ERR_NOSUCHNICK, target, "No such nick")
 			continue
 		}
+		if to != c && !c.checkTarget(to.nick, false, notice) {
+			continue
+		}
 		to.send(c.from(m.Command, to.nick, text))
 		if !notice && to.away != "" {
 			c.numeric(irc.RPL_AWAY, to.nick, to.away)
 		}
+	}
+}
+
+func (c *Client) handleCprivmsg(m irc.Message) { c.channelMessage(m, false) }
+func (c *Client) handleCnotice(m irc.Message)  { c.channelMessage(m, true) }
+
+// channelMessage is CPRIVMSG and CNOTICE ("CPRIVMSG nick #chan :text"):
+// ops and voiced users message someone in their channel without using a
+// target, as in ircu.
+func (c *Client) channelMessage(m irc.Message, notice bool) {
+	errorf := func(code string, params ...string) {
+		if !notice {
+			c.numeric(code, params...)
+		}
+	}
+	if len(m.Params) < 3 || m.Params[2] == "" {
+		c.numeric(irc.ERR_NEEDMOREPARAMS, m.Command, "Not enough parameters")
+		return
+	}
+	s := c.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	to := s.clientLocked(m.Params[0])
+	ch := s.channelLocked(m.Params[1])
+	switch {
+	case to == nil:
+		errorf(irc.ERR_NOSUCHNICK, m.Params[0], "No such nick")
+		return
+	case ch == nil:
+		errorf(irc.ERR_NOSUCHCHANNEL, m.Params[1], "No such channel")
+		return
+	case ch.statusPrefix(c) == "":
+		errorf(irc.ERR_VOICENEEDED, ch.name, "You're neither voiced nor channel operator")
+		return
+	case ch.members[to] == nil:
+		errorf(irc.ERR_USERNOTINCHANNEL, to.nick, ch.name, "They aren't on that channel")
+		return
+	}
+	c.idleSince = time.Now()
+	command := "PRIVMSG"
+	if notice {
+		command = "NOTICE"
+	}
+	to.send(c.from(command, to.nick, m.Params[2]))
+	if !notice && to.away != "" {
+		c.numeric(irc.RPL_AWAY, to.nick, to.away)
 	}
 }
 
@@ -350,6 +406,9 @@ func (c *Client) handleInvite(m irc.Message) {
 		return
 	case ch.inviteOnly && !ch.isOp(c):
 		c.numeric(irc.ERR_CHANOPRIVSNEEDED, ch.name, "You're not channel operator")
+		return
+	}
+	if !c.checkTarget(target.nick, false, false) {
 		return
 	}
 	target.invites[ch] = struct{}{}

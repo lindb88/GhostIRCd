@@ -46,7 +46,10 @@ type Config struct {
 	TLSCert   string
 	TLSKey    string
 
-	MaxPerIP         int           // connections from one IP, 0 for no limit
+	MaxPerIP         int           // connections from one host, 0 for no limit
+	IPv6Prefix       int           // IPv6 addresses in one prefix count as one host
+	ThrottleCount    int           // connection attempts per host allowed in ThrottlePeriod, 0 for no limit
+	ThrottlePeriod   time.Duration // quiet time after which the attempts are forgotten
 	PingInterval     time.Duration // idle time before the server sends PING
 	ResolveHostnames bool
 	NickLen          int
@@ -69,6 +72,9 @@ func Defaults() *Config {
 		Network:          "GhostNet",
 		Description:      "GhostIRCd server",
 		MaxPerIP:         5,
+		IPv6Prefix:       64,
+		ThrottleCount:    4,
+		ThrottlePeriod:   40 * time.Second,
 		PingInterval:     120 * time.Second,
 		ResolveHostnames: true,
 		NickLen:          15,
@@ -163,6 +169,18 @@ func (c *Config) set(key, value, baseDir string) error {
 		c.TLSKey = resolvePath(value, baseDir)
 	case "max-per-ip":
 		c.MaxPerIP, err = parseInt(value, 0)
+	case "ipv6-prefix":
+		c.IPv6Prefix, err = parseInt(value, 32)
+		if err == nil && c.IPv6Prefix > 128 {
+			err = fmt.Errorf("must be at most 128")
+		}
+	case "throttle-count":
+		c.ThrottleCount, err = parseInt(value, 0)
+	case "throttle-period":
+		c.ThrottlePeriod, err = time.ParseDuration(value)
+		if err == nil && c.ThrottlePeriod < time.Second {
+			err = fmt.Errorf("must be at least 1s")
+		}
 	case "ping-interval":
 		c.PingInterval, err = time.ParseDuration(value)
 		if err == nil && c.PingInterval < 10*time.Second {

@@ -48,8 +48,12 @@ roadmap below).
 - ircu rules: rfc1459 case mapping, nick rules, long nicks cut to `NICKLEN`
   (15), `~` before user names (no ident lookup yet)
 - Reverse DNS for client hosts, accepted only if it resolves back
-- QuakeNet-style protection: at most 5 connections per IP (configurable),
-  ircu flood control (2 seconds of lag per command after a 10-second burst,
+- QuakeNet-style protection: at most 5 connections per host (an IPv4
+  address or an IPv6 /64), reconnect throttling ("throttled", as ircu),
+  target change limits (numeric 439: 10 new nicks or channels to start
+  with, one more every 2 minutes, up to 20; kept across reconnects), with
+  `CPRIVMSG`/`CNOTICE` for ops and voices to reach their channel's users
+  without using targets; ircu flood control (2 seconds of lag per command after a 10-second burst,
   "Excess Flood" past the receive queue), send queue limit, ping timeouts
   and a registration timeout
 - IPv6 hosts shown safely (`::1` is shown as `0::1`, as in ircu)
@@ -117,15 +121,14 @@ contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
 ## Roadmap
 
 1. ~~Channels~~ (done)
-2. QuakeNet behaviour: target change limits (numeric 439), reconnect
-   throttling (hidden hosts are done; account hosts come with services)
+2. ~~QuakeNet behaviour~~: target change limits, throttling and hidden
+   hosts are done; account hosts come with services
 3. Operators: `OPER`, `KILL`, G-lines, server notices
 4. Server-to-server links, so several servers form one network, and a
    link for services (a Q-style channel service)
 5. IRCv3: SASL (PLAIN and EXTERNAL with client certificates), message tags,
    `server-time`, `account-notify`
-6. Ident lookups, connection limits per IPv6 /64, `pledge`/`unveil` on
-   OpenBSD and Capsicum on FreeBSD
+6. Ident lookups, `pledge`/`unveil` on OpenBSD and Capsicum on FreeBSD
 
 ## Testing with Ghostkit
 

@@ -28,8 +28,19 @@ listen-tls      [::]:6697
 tls-cert        tls/fullchain.pem
 tls-key         tls/privkey.pem
 
-# Connections allowed from one IP address (QuakeNet allows 5). 0 = no limit.
+# Connections allowed from one host (QuakeNet allows 5). 0 = no limit.
+# A host is an IPv4 address, or an IPv6 prefix of ipv6-prefix bits: one
+# IPv6 user usually has a whole /64, so counting single addresses would
+# be no limit at all.
 max-per-ip      5
+ipv6-prefix     64
+
+# Reconnect throttling, as ircu: a host that tries to connect more than
+# throttle-count times without a quiet throttle-period in between is
+# refused ("throttled") until it stays away that long. Not applied in the
+# first two minutes after the server starts. 0 = off.
+throttle-count  4
+throttle-period 40s
 
 # Send a PING after this long without input; disconnect after twice as long.
 ping-interval   120s
