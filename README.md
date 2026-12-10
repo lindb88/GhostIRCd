@@ -5,10 +5,10 @@ IPv6 and TLS built in. One static binary, no dependencies outside the Go
 standard library, and the same behaviour on Linux, FreeBSD, OpenBSD, NetBSD,
 DragonFly and macOS.
 
-**Status:** early, but usable as a single server: clients connect over IPv4,
-IPv6 and TLS, join channels, talk, and run them with modes, bans, topics,
-kicks and invites. Linking servers into a network comes later (see the
-roadmap below).
+**Status:** early. A single server is usable, and servers link into a
+network with each other and with services over ircu's P10 protocol. The
+linking is tested against a scripted P10 peer, not yet against a live
+Atheme or newserv: try it on a test network first.
 
 ## What works now
 
@@ -56,6 +56,17 @@ roadmap below).
   restarts
 - `REHASH` and `SIGHUP` reload operators, reserved nicks, the MOTD and the
   TLS certificate from the config file; a file with errors changes nothing
+- Server linking over P10, as ircu/snircd: GhostIRCd servers link with
+  each other and with services (Atheme, newserv, srvx). Password, address
+  and TLS with a pinned certificate per link; automatic reconnects; burst
+  of servers, users, channels (with ircu's timestamp rules), topics, away
+  messages and G-lines; nick collisions by the TS rules; netsplits with
+  the usual "server1 server2" quit message; `LINKS`, `CONNECT`, `SQUIT`
+- Services: trusted "uworld" servers; service bots (`+k`) cannot be
+  kicked, deopped or killed; accounts set by services show in `WHOIS`
+  ("is authed as") and WHOX, and give `+x` users `account.users.…`
+  hosts; `/msg Q@CServe.example.net` reaches only the bot on that server;
+  `$*.example.net` global notices
 - QuakeNet limits in the `005` lines: 20 channels, 45 bans, 6 modes per
   command, topics and kicks up to 250 characters, channel names up to 200
 - ircu rules: rfc1459 case mapping, nick rules, long nicks cut to `NICKLEN`
@@ -126,7 +137,9 @@ internal/config/    the config file
 internal/irc/       protocol: message parsing, case mapping, masks, numerics
 internal/nickres/   reserved nicks and look-alike detection
 internal/crypt/     SHA-512 crypt for operator passwords
+internal/p10/       P10 wire format: numerics, encoded IPs, lines
 internal/server/    listeners, connections, flood control, commands;
+                    link.go, network.go and p10in.go for server links;
                     channel.go and channel_cmds.go for channels,
                     query_cmds.go for WHO/WHOIS/AWAY/ISON/USERHOST
 contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
@@ -138,11 +151,25 @@ contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
 2. ~~QuakeNet behaviour~~: target change limits, throttling and hidden
    hosts are done; account hosts come with services
 3. ~~Operators~~ (done)
-4. Server-to-server links, so several servers form one network, and a
-   link for services (a Q-style channel service)
+4. ~~Server links (P10) and services support~~ (done; next: testing
+   against live Atheme and newserv, and SASL through services)
 5. IRCv3: SASL (PLAIN and EXTERNAL with client certificates), message tags,
    `server-time`, `account-notify`
 6. Ident lookups, `pledge`/`unveil` on OpenBSD and Capsicum on FreeBSD
+
+## Linking a network
+
+Give every server its own `numeric`, a `listen-server` address, and a
+`link` line for each server it links with, the same password on both
+ends; see the end of [ghostircd.conf.example](ghostircd.conf.example).
+A small network is a hub that the other servers connect to with
+`autoconnect=yes`, and services that connect to the hub.
+
+For services, add a `link` line without an address (they connect in),
+list them under `uworld`, and point them at the hub's `listen-server`
+port using their P10 protocol support (newserv speaks only P10; Atheme
+has P10 protocol modules). Services must use a numeric different from
+every server's.
 
 ## Testing with Ghostkit
 

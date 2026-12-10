@@ -25,6 +25,7 @@ func (c *Client) handleJoin(m irc.Message) {
 			ch.broadcast(c.from("PART", ch.name), nil)
 			s.partLocked(c, ch)
 		}
+		s.toLinks(nil, s.p10(c.num, "J", "0"))
 		return
 	}
 	var keys []string
@@ -91,9 +92,14 @@ func (c *Client) joinLocked(name, key string) {
 	delete(c.invites, ch)
 
 	ch.broadcast(c.from("JOIN", ch.name), nil)
+	ts := strconv.FormatInt(ch.created.Unix(), 10)
 	if creating {
 		modes, _ := ch.modes(true)
 		c.send(irc.Message{Source: s.cfg.ServerName, Command: "MODE", Params: []string{ch.name, modes}})
+		s.toLinks(nil, s.p10(c.num, "C", ch.name, ts))
+		s.toLinks(nil, s.p10(c.num, "M", ch.name, modes, ts))
+	} else {
+		s.toLinks(nil, s.p10(c.num, "J", ch.name, ts))
 	}
 	if ch.topic != "" {
 		c.sendTopicLocked(ch)
@@ -122,6 +128,9 @@ func (c *Client) handlePart(m irc.Message) {
 		msg := c.from("PART", ch.name)
 		if reason != "" {
 			msg.Params = append(msg.Params, reason)
+			s.toLinks(nil, s.p10t(c.num, "L", ch.name, reason))
+		} else {
+			s.toLinks(nil, s.p10(c.num, "L", ch.name))
 		}
 		ch.broadcast(msg, nil)
 		s.partLocked(c, ch)
@@ -189,6 +198,11 @@ func (c *Client) message(m irc.Message, notice bool) {
 			if !c.checkTarget(ch.name, false, notice) {
 				continue
 			}
+			token := "P"
+			if notice {
+				token = "O"
+			}
+			s.toChannelLinks(ch, nil, s.p10t(c.num, token, status+ch.name, text))
 			line := c.from(m.Command, status+ch.name, text).String()
 			for mc, mem := range ch.members {
 				if mc == c || (status == "@" && !mem.op) || (status == "+" && !mem.op && !mem.voice) {
@@ -199,7 +213,16 @@ func (c *Client) message(m irc.Message, notice bool) {
 			continue
 		}
 
-		to := s.clientLocked(target)
+		var to *Client
+		if nick, server, ok := strings.Cut(target, "@"); ok {
+			// nick@server, as in /msg Q@CServe.example.net: only that user
+			// on that server.
+			if to = s.clientLocked(nick); to != nil && !strings.EqualFold(to.serverName(), server) {
+				to = nil
+			}
+		} else {
+			to = s.clientLocked(target)
+		}
 		if to == nil || status != "" {
 			errorf(irc.ERR_NOSUCHNICK, target, "No such nick")
 			continue
@@ -207,7 +230,7 @@ func (c *Client) message(m irc.Message, notice bool) {
 		if to != c && !c.checkTarget(to.nick, false, notice) {
 			continue
 		}
-		to.send(c.from(m.Command, to.nick, text))
+		c.deliverLocked(to, m.Command, text)
 		if !notice && to.away != "" {
 			c.numeric(irc.RPL_AWAY, to.nick, to.away)
 		}
@@ -254,7 +277,7 @@ func (c *Client) channelMessage(m irc.Message, notice bool) {
 	if notice {
 		command = "NOTICE"
 	}
-	to.send(c.from(command, to.nick, m.Params[2]))
+	c.deliverLocked(to, command, m.Params[2])
 	if !notice && to.away != "" {
 		c.numeric(irc.RPL_AWAY, to.nick, to.away)
 	}
@@ -293,6 +316,8 @@ func (c *Client) handleTopic(m irc.Message) {
 	ch.topic = truncate(m.Params[1], topicLen)
 	ch.topicBy = c.nick
 	ch.topicAt = time.Now()
+	s.toLinks(nil, s.p10t(c.num, "T", ch.name, strconv.FormatInt(ch.created.Unix(), 10),
+		strconv.FormatInt(ch.topicAt.Unix(), 10), ch.topic))
 	ch.broadcast(c.from("TOPIC", ch.name, ch.topic), nil)
 }
 
@@ -379,6 +404,11 @@ func (c *Client) handleKick(m irc.Message) {
 			c.numeric(irc.ERR_USERNOTINCHANNEL, nick, ch.name, "They aren't on that channel")
 			continue
 		}
+		if target.service {
+			c.numeric(irc.ERR_ISCHANSERVICE, target.nick, ch.name, "Cannot kick or deop a network service")
+			continue
+		}
+		s.toLinks(nil, s.p10t(c.num, "K", ch.name, target.num, reason))
 		ch.broadcast(c.from("KICK", ch.name, target.nick, reason), nil)
 		s.partLocked(target, ch)
 	}
@@ -414,6 +444,7 @@ func (c *Client) handleInvite(m irc.Message) {
 	target.invites[ch] = struct{}{}
 	c.numeric(irc.RPL_INVITING, target.nick, ch.name)
 	target.send(c.from("INVITE", target.nick, ch.name))
+	s.toClientLink(target, s.p10(c.num, "I", target.nick, ch.name, strconv.FormatInt(ch.created.Unix(), 10)))
 	if target.away != "" {
 		c.numeric(irc.RPL_AWAY, target.nick, target.away)
 	}
@@ -572,6 +603,10 @@ func (c *Client) handleChannelMode(m irc.Message) {
 				c.numeric(irc.ERR_USERNOTINCHANNEL, target.nick, ch.name, "They aren't on that channel")
 				continue
 			}
+			if target.service && mode == 'o' && !add {
+				c.numeric(irc.ERR_ISCHANSERVICE, target.nick, ch.name, "Cannot kick or deop a network service")
+				continue
+			}
 			field := &mem.op
 			if mode == 'v' {
 				field = &mem.voice
@@ -679,6 +714,18 @@ func (c *Client) handleChannelMode(m irc.Message) {
 
 	if len(changes) > 0 {
 		ch.broadcast(c.from("MODE", append([]string{ch.name}, formatModes(changes)...)...), nil)
+		// To other servers, users are named by numeric.
+		net := make([]modeChange, len(changes))
+		for i, mc := range changes {
+			net[i] = mc
+			if mc.mode == 'o' || mc.mode == 'v' {
+				if t := s.clientLocked(mc.arg); t != nil {
+					net[i].arg = t.num
+				}
+			}
+		}
+		params := append([]string{ch.name}, formatModes(net)...)
+		s.toLinks(nil, s.p10(c.num, "M", append(params, strconv.FormatInt(ch.created.Unix(), 10))...))
 	}
 }
 
@@ -720,4 +767,18 @@ func cleanKey(k string) string {
 		}
 	}
 	return b.String()
+}
+
+// deliverLocked sends a PRIVMSG or NOTICE from c to one user, local or on
+// another server.
+func (c *Client) deliverLocked(to *Client, command, text string) {
+	if to.server == nil {
+		to.send(c.from(command, to.nick, text))
+		return
+	}
+	token := "P"
+	if command == "NOTICE" {
+		token = "O"
+	}
+	c.s.toClientLink(to, c.s.p10t(c.num, token, to.num, text))
 }

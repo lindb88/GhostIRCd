@@ -68,6 +68,19 @@ func parseGlineMask(mask string) (*gline, error) {
 	return g, nil
 }
 
+// forceGlineMask builds a G-line from a mask without the breadth check.
+func forceGlineMask(mask string) *gline {
+	at := strings.LastIndexByte(mask, '@')
+	if at < 0 {
+		mask, at = "*@"+mask, 1
+	}
+	g := &gline{mask: mask, user: mask[:at], host: strings.ToLower(mask[at+1:])}
+	if _, n, err := net.ParseCIDR(g.host); err == nil {
+		g.ipnet = n
+	}
+	return g
+}
+
 func (g *gline) matches(c *Client) bool {
 	if !irc.Match(g.user, c.user) && !irc.Match(g.user, strings.TrimPrefix(c.user, "~")) {
 		return false
@@ -158,6 +171,7 @@ func (c *Client) handleGline(m irc.Message) {
 			if strings.EqualFold(old.mask, mask) {
 				s.glines = append(s.glines[:i], s.glines[i+1:]...)
 				s.saveGlinesLocked()
+				s.toLinks(nil, s.p10(s.numeric, "GL", "*", "-"+old.mask))
 				s.snoticeLocked(fmt.Sprintf("%s removing G-line for %s", c.nick, old.mask))
 				s.log.Printf("GLINE: %s removed %s", c.nick, old.mask)
 				return
@@ -199,6 +213,7 @@ func (c *Client) handleGline(m irc.Message) {
 		s.glines = append(s.glines, g)
 	}
 	s.saveGlinesLocked()
+	s.toLinks(nil, s.glineLine(g, now))
 	s.snoticeLocked(fmt.Sprintf("%s adding G-line for %s, expiring at %s: %s",
 		c.nick, g.mask, g.expires.UTC().Format("2006-01-02 15:04:05 MST"), g.reason))
 	s.log.Printf("GLINE: %s added %s for %v: %s", c.nick, g.mask, d, g.reason)

@@ -178,3 +178,41 @@ func TestOperLines(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkLines(t *testing.T) {
+	fp := strings.Repeat("cd", 32)
+	cfg, err := Parse(strings.NewReader("name irc.a.test\nlisten 0.0.0.0:6667\nnumeric 7\n"+
+		"listen-server 127.0.0.1:4400\nlisten-server-tls [::]:4401\ntls-cert c.pem\ntls-key k.pem\n"+
+		"uworld services.test other.test\n"+
+		"link irc.B.test password=secret123 address=198.51.100.2:4400 tls=yes certfp="+fp+" autoconnect=yes\n"+
+		"link services.test password=secret456 hosts=127.0.0.1,10.0.0.0/8\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Numeric != 7 || len(cfg.ServerListeners) != 2 || !cfg.ServerListeners[1].TLS || len(cfg.Uworld) != 2 {
+		t.Errorf("settings = %+v", cfg)
+	}
+	if l := cfg.Links[0]; l.Name != "irc.b.test" || !l.TLS || !l.AutoConnect || l.CertFP != fp || l.Address != "198.51.100.2:4400" {
+		t.Errorf("link 0 = %+v", l)
+	}
+	if l := cfg.Links[1]; l.Address != "" || len(l.Hosts) != 2 {
+		t.Errorf("link 1 = %+v", l)
+	}
+
+	base := "name irc.a.test\nlisten 0.0.0.0:6667\n"
+	for name, text := range map[string]string{
+		"no numeric":              "link irc.b.test password=secret123",
+		"numeric too big":         "numeric 4096",
+		"short password":          "numeric 1\nlink irc.b.test password=short",
+		"no password":             "numeric 1\nlink irc.b.test address=1.2.3.4:5",
+		"autoconnect, no address": "numeric 1\nlink irc.b.test password=secret123 autoconnect=yes",
+		"bad host":                "numeric 1\nlink irc.b.test password=secret123 hosts=example.com",
+		"not a server name":       "numeric 1\nlink nodots password=secret123",
+		"server port, no links":   "listen-server 127.0.0.1:4400",
+		"twice":                   "numeric 1\nlink irc.b.test password=secret123\nlink IRC.B.TEST password=secret123",
+	} {
+		if _, err := Parse(strings.NewReader(base+text), ""); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

@@ -123,3 +123,39 @@ auto-hidden-host    no
 # (e.g. /var/lib/ghostircd on Linux, /var/db/ghostircd on the BSDs).
 #gline-file     /var/db/ghostircd/glines
 
+# ---- Linking servers (P10) ----
+#
+# GhostIRCd servers link with each other, and with services (Atheme,
+# newserv, srvx), over ircu's P10 protocol, as QuakeNet's servers do.
+#
+# Every server on the network needs its own numeric, 0 to 4095.
+#numeric        1
+
+# Where other servers connect to. Keep these away from users: a firewall,
+# a private address, or TLS with certfp on the link lines.
+#listen-server      127.0.0.1:4400
+#listen-server-tls  [::]:4401
+
+# One line per server this one may link with:
+#
+#   link NAME password=PW [address=host:port] [tls=yes] [certfp=FP]
+#        [autoconnect=yes] [hosts=IP,CIDR,...]
+#
+# NAME is the server name it gives. The password is the same on both
+# ends (at least 8 characters, no spaces or ':'). With address= and
+# autoconnect=yes this server keeps connecting to it; without address the
+# link only comes in (as from services). certfp pins its TLS certificate
+# when connecting, and requires it when it connects here (GhostIRCd
+# presents tls-cert when it connects, so pin that). hosts limits where it
+# may connect from.
+#link   irc2.example.net  password=CHANGE-ME-too address=203.0.113.20:4401 tls=yes certfp=ab12... autoconnect=yes
+#link   services.example.net password=CHANGE-ME-svc hosts=127.0.0.1
+
+# Servers trusted as services ("U:lines"): they may set modes anywhere,
+# log users in (accounts), and their users (+k) cannot be kicked, deopped
+# or killed. List the same names on every server.
+#uworld services.example.net
+
+# Every server of the network should share cloak-key and
+# hidden-host-suffix, so that hidden hosts look the same everywhere.
+

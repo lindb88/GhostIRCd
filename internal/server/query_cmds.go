@@ -15,10 +15,12 @@ func (c *Client) handleAway(m irc.Message) {
 	if len(m.Params) == 0 || m.Params[0] == "" {
 		c.away = ""
 		c.numeric(irc.RPL_UNAWAY, "You are no longer marked as being away")
+		s.toLinks(nil, s.p10(c.num, "A"))
 		return
 	}
 	c.away = truncate(m.Params[0], awayLen)
 	c.numeric(irc.RPL_NOWAWAY, "You have been marked as being away")
+	s.toLinks(nil, s.p10t(c.num, "A", c.away))
 }
 
 func (c *Client) handleIson(m irc.Message) {
@@ -102,9 +104,15 @@ func (c *Client) handleWhois(m irc.Message) {
 			c.numeric(irc.RPL_WHOISCHANNELS, t.nick, strings.Join(chans, " "))
 		}
 
-		c.numeric(irc.RPL_WHOISSERVER, t.nick, s.cfg.ServerName, s.cfg.Description)
+		c.numeric(irc.RPL_WHOISSERVER, t.nick, t.serverName(), t.serverDesc())
 		if t.oper {
 			c.numeric(irc.RPL_WHOISOPERATOR, t.nick, "is an IRC Operator")
+		}
+		if t.service {
+			c.numeric(irc.RPL_WHOISOPERATOR, t.nick, "is a Network Service")
+		}
+		if t.account != "" {
+			c.numeric(irc.RPL_WHOISACCOUNT, t.nick, t.account, "is authed as")
 		}
 		if (t == c && t.hidden) || c.oper {
 			c.numeric(irc.RPL_WHOISACTUALLY, t.nick, t.user+"@"+t.realHost, displayIP(t.ip), "Actual user@host, Actual IP")
@@ -188,7 +196,7 @@ func (q whoQuery) matches(t *Client, self bool, server string) bool {
 			}
 			v = displayIP(t.ip)
 		case 's':
-			v = server
+			v = t.serverName()
 		case 'r':
 			v = t.realname
 		default:
@@ -240,7 +248,6 @@ func (c *Client) handleWho(m irc.Message) {
 }
 
 func (c *Client) whoReplyLocked(q whoQuery, ch *Channel, t *Client) {
-	server := c.s.cfg.ServerName
 	chanName := "*"
 	flags := "H"
 	if t.away != "" {
@@ -254,7 +261,7 @@ func (c *Client) whoReplyLocked(q whoQuery, ch *Channel, t *Client) {
 		flags += ch.statusPrefix(t)
 	}
 	if !q.whox {
-		c.numeric(irc.RPL_WHOREPLY, chanName, t.user, t.host, server, t.nick, flags, "0 "+t.realname)
+		c.numeric(irc.RPL_WHOREPLY, chanName, t.user, t.host, t.serverName(), t.nick, flags, strconv.Itoa(t.hops())+" "+t.realname)
 		return
 	}
 	// The fields always come in ircu's order, whatever order they were asked in.
@@ -283,17 +290,21 @@ func (c *Client) whoReplyLocked(q whoQuery, ch *Channel, t *Client) {
 		case 'h':
 			out = append(out, t.host)
 		case 's':
-			out = append(out, server)
+			out = append(out, t.serverName())
 		case 'n':
 			out = append(out, t.nick)
 		case 'f':
 			out = append(out, flags)
 		case 'd':
-			out = append(out, "0")
+			out = append(out, strconv.Itoa(t.hops()))
 		case 'l':
 			out = append(out, strconv.Itoa(int(time.Since(t.idleSince).Seconds())))
 		case 'a':
-			out = append(out, "0") // no accounts until there are services
+			acct := t.account
+			if acct == "" {
+				acct = "0"
+			}
+			out = append(out, acct)
 		case 'o':
 			out = append(out, "n/a")
 		case 'r':

@@ -18,6 +18,7 @@ import (
 	"github.com/lindb88/GhostIRCd/internal/config"
 	"github.com/lindb88/GhostIRCd/internal/irc"
 	"github.com/lindb88/GhostIRCd/internal/nickres"
+	"github.com/lindb88/GhostIRCd/internal/p10"
 )
 
 type listener struct {
@@ -38,26 +39,41 @@ type Server struct {
 	cert atomic.Pointer[tls.Certificate]
 	motd atomic.Pointer[[]string]
 
-	mu        sync.Mutex
-	clients   map[*Client]struct{}
-	nicks     map[string]*Client     // by folded nick
-	channels  map[string]*Channel    // by folded name
-	hosts     map[string]*hostRecord // by hostKey
-	users     int                    // registered clients
-	invisible int
-	operCount int
-	glines    []*gline
-	maxUsers  int
+	mu            sync.Mutex
+	clients       map[*Client]struct{}
+	nicks         map[string]*Client     // by folded nick
+	channels      map[string]*Channel    // by folded name
+	hosts         map[string]*hostRecord // by hostKey
+	users         int                    // registered clients
+	invisible     int
+	operCount     int
+	glines        []*gline
+	localUsers    int
+	maxLocalUsers int
+
+	// The network (see network.go).
+	numeric     string                 // ours, 2 characters
+	servers     map[string]*serverNode // other servers, by numeric
+	serverNames map[string]*serverNode // by lower-case name
+	numerics    map[string]*Client     // every registered user, local and remote, by numeric
+	links       map[*link]struct{}
+	connecting  map[string]bool // links being connected to, by name
+	nextClient  int
+
+	linkPing        time.Duration // tests shorten these
+	connectInterval time.Duration
+	maxUsers        int
 
 	floodLag      time.Duration // lag added per command; see floodWait
 	throttleGrace time.Duration // no reconnect throttling this long after start
 	targetDelay   time.Duration // see checkTarget; 0 turns target limits off
 
-	listeners      []listener
-	quit           chan struct{}
-	quitOnce       sync.Once
-	shutdownReason string
-	wg             sync.WaitGroup
+	listeners       []listener
+	serverListeners []listener
+	quit            chan struct{}
+	quitOnce        sync.Once
+	shutdownReason  string
+	wg              sync.WaitGroup
 }
 
 // New makes a server from cfg and loads its TLS certificate and MOTD.
@@ -65,14 +81,24 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 	if logger == nil {
 		logger = log.New(os.Stderr, "", log.LstdFlags)
 	}
+	if cfg.HiddenHostSuffix == "" {
+		cfg.HiddenHostSuffix = config.DefaultHiddenSuffix(cfg.ServerName)
+	}
 	s := &Server{
-		cfg:           cfg,
-		log:           logger,
-		created:       time.Now(),
-		clients:       make(map[*Client]struct{}),
-		nicks:         make(map[string]*Client),
-		channels:      make(map[string]*Channel),
-		hosts:         make(map[string]*hostRecord),
+		cfg:      cfg,
+		log:      logger,
+		created:  time.Now(),
+		clients:  make(map[*Client]struct{}),
+		nicks:    make(map[string]*Client),
+		channels: make(map[string]*Channel),
+		hosts:    make(map[string]*hostRecord),
+
+		numeric:       p10.ServerNumeric(max(cfg.Numeric, 0)),
+		servers:       make(map[string]*serverNode),
+		serverNames:   make(map[string]*serverNode),
+		numerics:      make(map[string]*Client),
+		links:         make(map[*link]struct{}),
+		connecting:    make(map[string]bool),
 		quit:          make(chan struct{}),
 		floodLag:      lagPerCommand,
 		throttleGrace: 2 * time.Minute,
@@ -172,13 +198,49 @@ func (s *Server) Start() error {
 		s.listeners = append(s.listeners, listener{ln: ln, tls: l.TLS})
 		s.log.Printf("listening on %s (%s)", ln.Addr(), kind)
 	}
+	for _, l := range s.cfg.ServerListeners {
+		ln, err := net.Listen(l.Network(), l.Address)
+		if err != nil {
+			for _, open := range append(s.listeners, s.serverListeners...) {
+				open.ln.Close()
+			}
+			s.listeners, s.serverListeners = nil, nil
+			return fmt.Errorf("listen for servers on %s: %w", l.Address, err)
+		}
+		kind := "plain"
+		if l.TLS {
+			ln = tls.NewListener(ln, s.tlsConfig())
+			kind = "TLS"
+		}
+		s.serverListeners = append(s.serverListeners, listener{ln: ln, tls: l.TLS})
+		s.log.Printf("listening for servers on %s (%s)", ln.Addr(), kind)
+	}
 	for _, l := range s.listeners {
 		s.wg.Add(1)
 		go s.acceptLoop(l)
 	}
+	for _, l := range s.serverListeners {
+		s.wg.Add(1)
+		go s.serverAcceptLoop(l)
+	}
+	for i := range s.cfg.Links {
+		if s.cfg.Links[i].AutoConnect {
+			s.wg.Add(1)
+			go s.autoconnect(&s.cfg.Links[i])
+		}
+	}
 	s.wg.Add(1)
 	go s.housekeeping()
 	return nil
+}
+
+// ServerAddrs returns the addresses listened on for servers.
+func (s *Server) ServerAddrs() []net.Addr {
+	addrs := make([]net.Addr, len(s.serverListeners))
+	for i, l := range s.serverListeners {
+		addrs[i] = l.ln.Addr()
+	}
+	return addrs
 }
 
 // Addrs returns the addresses being listened on, in config order.
@@ -280,8 +342,11 @@ func (s *Server) Shutdown(reason string) {
 		s.mu.Lock()
 		s.shutdownReason = reason
 		close(s.quit)
+		for l := range s.links {
+			l.close(reason)
+		}
 		s.mu.Unlock()
-		for _, l := range s.listeners {
+		for _, l := range append(s.listeners, s.serverListeners...) {
 			l.ln.Close()
 		}
 	})
@@ -315,8 +380,13 @@ func (s *Server) markRegistered(c *Client) {
 	s.mu.Lock()
 	c.registered = true
 	c.idleSince = time.Now()
+	c.nickTS = time.Now().Unix()
 	s.users++
 	s.maxUsers = max(s.maxUsers, s.users)
+	s.localUsers++
+	s.maxLocalUsers = max(s.maxLocalUsers, s.localUsers)
+	s.allocNumericLocked(c)
+	s.introduceLocked(c)
 	s.mu.Unlock()
 }
 
@@ -338,6 +408,12 @@ func (s *Server) setInvisible(c *Client, on bool) {
 func (s *Server) removeClient(c *Client, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c.registered && !c.killedByNetwork {
+		s.toLinks(nil, s.p10t(c.num, "Q", reason))
+	}
+	if c.num != "" && s.numerics[c.num] == c {
+		delete(s.numerics, c.num)
+	}
 	if c.registered && len(c.channels) > 0 {
 		quit := irc.Message{Source: c.prefix(), Command: "QUIT", Params: []string{reason}}.String()
 		for p := range s.peersLocked(c) {
@@ -364,6 +440,7 @@ func (s *Server) removeClient(c *Client, reason string) {
 	}
 	if c.registered {
 		s.users--
+		s.localUsers--
 		if c.invisible {
 			s.invisible--
 		}
@@ -372,6 +449,7 @@ func (s *Server) removeClient(c *Client, reason string) {
 
 type stats struct {
 	users, invisible, unknown, maxUsers, channels, opers int
+	localUsers, maxLocalUsers, servers, links            int
 }
 
 func (s *Server) stats() stats {
@@ -380,10 +458,15 @@ func (s *Server) stats() stats {
 	return stats{
 		users:     s.users,
 		invisible: s.invisible,
-		unknown:   len(s.clients) - s.users,
+		unknown:   len(s.clients) - s.localUsers,
 		maxUsers:  s.maxUsers,
 		channels:  len(s.channels),
 		opers:     s.operCount,
+
+		localUsers:    s.localUsers,
+		maxLocalUsers: s.maxLocalUsers,
+		servers:       len(s.servers),
+		links:         len(s.links),
 	}
 }
 

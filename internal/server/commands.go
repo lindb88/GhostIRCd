@@ -58,6 +58,9 @@ func init() {
 		"WALLOPS": {fn: (*Client).handleWallops, minParams: 1},
 		"REHASH":  {fn: (*Client).handleRehash},
 		"GLINE":   {fn: (*Client).handleGline},
+		"LINKS":   {fn: (*Client).handleLinks},
+		"CONNECT": {fn: (*Client).handleConnect, minParams: 1},
+		"SQUIT":   {fn: (*Client).handleSquit, minParams: 1},
 	}
 }
 
@@ -156,6 +159,8 @@ func (c *Client) handleNick(m irc.Message) {
 		for p := range s.peersLocked(c) {
 			p.sendLine(line)
 		}
+		c.nickTS = time.Now().Unix()
+		s.toLinks(nil, s.p10(c.num, "N", nick, strconv.FormatInt(c.nickTS, 10)))
 	}
 	s.mu.Unlock()
 	if !ok {
@@ -277,6 +282,13 @@ func (c *Client) handleMode(m irc.Message) {
 	}
 	if change != "" {
 		c.send(irc.Message{Source: c.nick, Command: "MODE", Params: []string{c.nick, change}})
+		// Other servers learn of every user mode but +s.
+		if net := strings.ReplaceAll(change, "s", ""); strings.ContainsAny(net, "iowx") {
+			net = strings.TrimSuffix(strings.TrimSuffix(net, "+"), "-")
+			c.s.mu.Lock()
+			c.s.toLinks(nil, c.s.p10(c.num, "M", c.nick, net))
+			c.s.mu.Unlock()
+		}
 	}
 	if hostChanged {
 		c.numeric(irc.RPL_HOSTHIDDEN, c.host, "is now your hidden host")
@@ -387,8 +399,8 @@ func (c *Client) sendISupport() {
 
 func (c *Client) sendLusers() {
 	st := c.s.stats()
-	c.numeric(irc.RPL_LUSERCLIENT, fmt.Sprintf("There are %d users and %d invisible on 1 servers",
-		st.users-st.invisible, st.invisible))
+	c.numeric(irc.RPL_LUSERCLIENT, fmt.Sprintf("There are %d users and %d invisible on %d servers",
+		st.users-st.invisible, st.invisible, st.servers+1))
 	if st.opers > 0 {
 		c.numeric(irc.RPL_LUSEROP, strconv.Itoa(st.opers), "operator(s) online")
 	}
@@ -398,9 +410,11 @@ func (c *Client) sendLusers() {
 	if st.channels > 0 {
 		c.numeric(irc.RPL_LUSERCHANNELS, strconv.Itoa(st.channels), "channels formed")
 	}
-	c.numeric(irc.RPL_LUSERME, fmt.Sprintf("I have %d clients and 0 servers", st.users))
-	c.numeric(irc.RPL_LOCALUSERS, strconv.Itoa(st.users), strconv.Itoa(st.maxUsers),
-		fmt.Sprintf("Current local users %d, max %d", st.users, st.maxUsers))
+	c.numeric(irc.RPL_LUSERME, fmt.Sprintf("I have %d clients and %d servers", st.localUsers, st.links))
+	c.numeric(irc.RPL_LOCALUSERS, strconv.Itoa(st.localUsers), strconv.Itoa(st.maxLocalUsers),
+		fmt.Sprintf("Current local users %d, max %d", st.localUsers, st.maxLocalUsers))
+	c.numeric(irc.RPL_GLOBALUSERS, strconv.Itoa(st.users), strconv.Itoa(st.maxUsers),
+		fmt.Sprintf("Current global users %d, max %d", st.users, st.maxUsers))
 }
 
 func (c *Client) sendMOTD() {

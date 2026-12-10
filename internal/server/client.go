@@ -57,6 +57,13 @@ type Client struct {
 	certFP    string
 	connected time.Time
 
+	// The network. server is nil for a local client.
+	server          *serverNode
+	num             string // 5-character P10 numeric, given at registration
+	nickTS          int64  // when the nick was taken, for collisions
+	service         bool   // user mode +k: a network service, cannot be kicked or killed
+	killedByNetwork bool   // removed by a KILL from another server, which tells the network itself
+
 	// client goroutine. nick, registered, invisible, oper, snotices,
 	// wallops, away, channels, invites and idleSince are only changed
 	// while holding Server.mu,
@@ -362,6 +369,9 @@ func (c *Client) lingerClose() {
 
 // sendLine queues one line, without CR LF, for the client.
 func (c *Client) sendLine(line string) {
+	if c.server != nil {
+		return // remote: the network is told separately, in P10
+	}
 	select {
 	case <-c.done:
 		return

@@ -111,6 +111,9 @@ func (c *Client) handleOper(m irc.Message) {
 	s.mu.Unlock()
 	s.log.Printf("OPER: %s (%s@%s) as %s", c.nick, c.user, c.realHost, o.Name)
 	c.failedOpers = 0
+	s.mu.Lock()
+	s.toLinks(nil, s.p10(c.num, "M", c.nick, "+o"))
+	s.mu.Unlock()
 	c.numeric(irc.RPL_YOUREOPER, "You are now an IRC operator")
 	c.send(irc.Message{Source: c.nick, Command: "MODE", Params: []string{c.nick, "+os"}})
 }
@@ -141,8 +144,17 @@ func (c *Client) handleKill(m irc.Message) {
 		c.numeric(irc.ERR_NOSUCHNICK, m.Params[0], "No such nick")
 		return
 	}
+	if t.service {
+		c.numeric(irc.ERR_ISCHANSERVICE, t.nick, "*", "Cannot kill a network service")
+		return
+	}
 	s.snoticeLocked(fmt.Sprintf("Received KILL message for %s!%s@%s from %s (%s)", t.nick, t.user, t.realHost, c.nick, reason))
 	s.log.Printf("KILL: %s killed %s!%s@%s (%s)", c.nick, t.nick, t.user, t.realHost, reason)
+	if t.server != nil {
+		s.toLinks(nil, s.p10t(c.num, "D", t.num, s.cfg.ServerName+"!"+c.nick+" ("+reason+")"))
+		s.removeRemoteUserLocked(t, fmt.Sprintf("Killed (%s (%s))", c.nick, reason))
+		return
+	}
 	t.send(c.from("KILL", t.nick, reason))
 	t.quit(fmt.Sprintf("Killed (%s (%s))", c.nick, reason))
 }
@@ -154,6 +166,7 @@ func (c *Client) handleWallops(m irc.Message) {
 	s := c.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.toLinks(nil, s.p10t(c.num, "WA", m.Params[0]))
 	line := c.from("WALLOPS", m.Params[0]).String()
 	for t := range s.clients {
 		if t.registered && t.wallops {

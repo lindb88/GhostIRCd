@@ -45,6 +45,18 @@ type Oper struct {
 	Hosts        []string // user@host masks the oper may connect from
 }
 
+// Link is another server this one may link with over P10: another
+// GhostIRCd server, or services.
+type Link struct {
+	Name        string   // its server name, as it gives it in SERVER
+	Address     string   // host:port to connect to; empty for links that only come in
+	Password    string   // sent and expected in PASS, the same on both ends
+	TLS         bool     // connect with TLS
+	CertFP      string   // SHA-256 of its TLS certificate; pins it (connecting) or requires it (incoming)
+	AutoConnect bool     // keep connecting to it while it is not linked
+	Hosts       []string // addresses it may connect from (IP or CIDR); empty for any
+}
+
 // Config is the server configuration.
 type Config struct {
 	Path string // the file it was loaded from, for REHASH
@@ -79,6 +91,12 @@ type Config struct {
 
 	Opers     []Oper
 	GlineFile string // where G-lines are kept across restarts; empty keeps them in memory only
+
+	// Server links (P10).
+	Numeric         int // this server's number on the network, 0-4095; -1 if not set
+	Links           []Link
+	ServerListeners []Listener // addresses servers connect to
+	Uworld          []string   // servers trusted as services (U:lines)
 }
 
 // Defaults returns a Config with every optional setting at its default.
@@ -97,12 +115,13 @@ func Defaults() *Config {
 		RecvQ:            2048,
 
 		BuiltinReservedNicks: true,
+		Numeric:              -1,
 	}
 }
 
 // HasTLS reports whether any listener uses TLS.
 func (c *Config) HasTLS() bool {
-	for _, l := range c.Listeners {
+	for _, l := range append(append([]Listener{}, c.Listeners...), c.ServerListeners...) {
 		if l.TLS {
 			return true
 		}
@@ -239,6 +258,31 @@ func (c *Config) set(key, value, baseDir string) error {
 		c.Opers = append(c.Opers, o)
 	case "gline-file":
 		c.GlineFile = resolvePath(value, baseDir)
+	case "numeric":
+		c.Numeric, err = parseInt(value, 0)
+		if err == nil && c.Numeric > 4095 {
+			err = fmt.Errorf("must be at most 4095")
+		}
+	case "listen-server", "listen-server-tls":
+		l, lerr := parseListener(value)
+		if lerr != nil {
+			return lerr
+		}
+		l.TLS = key == "listen-server-tls"
+		c.ServerListeners = append(c.ServerListeners, l)
+	case "uworld":
+		c.Uworld = append(c.Uworld, strings.Fields(strings.ToLower(value))...)
+	case "link":
+		l, lerr := parseLink(value)
+		if lerr != nil {
+			return lerr
+		}
+		for _, other := range c.Links {
+			if strings.EqualFold(other.Name, l.Name) {
+				return fmt.Errorf("link %q is given twice", l.Name)
+			}
+		}
+		c.Links = append(c.Links, l)
 	default:
 		return fmt.Errorf("unknown setting %q", key)
 	}
@@ -260,23 +304,86 @@ func (c *Config) Validate() error {
 	case len(c.Listeners) == 0:
 		return fmt.Errorf("no listen address; add for example \"listen [::]:6667\"")
 	case c.HasTLS() && (c.TLSCert == "" || c.TLSKey == ""):
-		return fmt.Errorf("listen-tls needs tls-cert and tls-key")
+		return fmt.Errorf("listen-tls and listen-server-tls need tls-cert and tls-key")
+	case len(c.Links) > 0 && c.Numeric < 0:
+		return fmt.Errorf("links need this server's numeric (0-4095, different on every server)")
+	case len(c.ServerListeners) > 0 && len(c.Links) == 0:
+		return fmt.Errorf("listen-server without any link line: no server could link")
 	case c.AutoHiddenHost && c.CloakKey == "":
 		return fmt.Errorf("auto-hidden-host needs cloak-key")
 	case strings.ContainsAny(c.HiddenHostSuffix, " !@*?"):
 		return fmt.Errorf("hidden-host-suffix %q must be a host name", c.HiddenHostSuffix)
 	}
 	if c.HiddenHostSuffix == "" {
-		c.HiddenHostSuffix = defaultHiddenSuffix(c.ServerName)
+		c.HiddenHostSuffix = DefaultHiddenSuffix(c.ServerName)
 	}
 	seen := make(map[string]bool)
-	for _, l := range c.Listeners {
+	for _, l := range append(append([]Listener{}, c.Listeners...), c.ServerListeners...) {
 		if seen[l.Address] {
 			return fmt.Errorf("listen address %s is given twice", l.Address)
 		}
 		seen[l.Address] = true
 	}
 	return nil
+}
+
+// parseLink reads "name password=PW [address=host:port] [tls=yes]
+// [certfp=FP] [autoconnect=yes] [hosts=IP,CIDR]".
+func parseLink(value string) (Link, error) {
+	fields := strings.Fields(value)
+	l := Link{Name: strings.ToLower(fields[0])}
+	if !strings.Contains(l.Name, ".") || strings.ContainsAny(l.Name, "=@!*?") {
+		return l, fmt.Errorf("link: %q is not a server name; write: link NAME password=PW [address=host:port] ...", fields[0])
+	}
+	for _, f := range fields[1:] {
+		k, v, ok := strings.Cut(f, "=")
+		if !ok || v == "" {
+			return l, fmt.Errorf("link %s: %q should be key=value", l.Name, f)
+		}
+		var err error
+		switch strings.ToLower(k) {
+		case "password":
+			l.Password = v
+		case "address":
+			if _, _, err := net.SplitHostPort(v); err != nil {
+				return l, fmt.Errorf("link %s: address %q: %v", l.Name, v, err)
+			}
+			l.Address = v
+		case "tls":
+			l.TLS, err = parseBool(v)
+		case "autoconnect":
+			l.AutoConnect, err = parseBool(v)
+		case "certfp":
+			fp := strings.ToLower(strings.ReplaceAll(v, ":", ""))
+			if len(fp) != 64 || strings.Trim(fp, "0123456789abcdef") != "" {
+				return l, fmt.Errorf("link %s: certfp must be a SHA-256 fingerprint (64 hex digits)", l.Name)
+			}
+			l.CertFP = fp
+		case "hosts":
+			for _, h := range strings.Split(v, ",") {
+				if net.ParseIP(h) == nil {
+					if _, _, cerr := net.ParseCIDR(h); cerr != nil {
+						return l, fmt.Errorf("link %s: hosts: %q is not an IP address or CIDR range", l.Name, h)
+					}
+				}
+				l.Hosts = append(l.Hosts, h)
+			}
+		default:
+			return l, fmt.Errorf("link %s: unknown field %q", l.Name, k)
+		}
+		if err != nil {
+			return l, fmt.Errorf("link %s: %s: %v", l.Name, k, err)
+		}
+	}
+	switch {
+	case len(l.Password) < 8:
+		return l, fmt.Errorf("link %s: needs password= of at least 8 characters", l.Name)
+	case strings.ContainsAny(l.Password, " :"):
+		return l, fmt.Errorf("link %s: the password must not contain spaces or ':'", l.Name)
+	case l.AutoConnect && l.Address == "":
+		return l, fmt.Errorf("link %s: autoconnect needs address=", l.Name)
+	}
+	return l, nil
 }
 
 // parseOper reads "name password=HASH certfp=FP hosts=MASK,MASK".
@@ -323,8 +430,8 @@ func parseOper(value string) (Oper, error) {
 	return o, nil
 }
 
-// defaultHiddenSuffix makes "users.example.net" from "irc.example.net".
-func defaultHiddenSuffix(serverName string) string {
+// DefaultHiddenSuffix makes "users.example.net" from "irc.example.net".
+func DefaultHiddenSuffix(serverName string) string {
 	labels := strings.Split(strings.ToLower(serverName), ".")
 	if len(labels) > 2 {
 		labels = labels[1:]
