@@ -46,6 +46,7 @@ type link struct {
 	conf     *config.Link
 	node     *serverNode // the server at the other end, once it said SERVER
 	password string      // what it sent in PASS
+	tlsOK    bool        // the connection completed a TLS handshake (set before any line is read)
 
 	// Guarded by Server.mu.
 	state      int
@@ -174,6 +175,8 @@ func (l *link) run() {
 		cancel()
 		if err != nil {
 			l.close("TLS handshake failed: " + err.Error())
+		} else {
+			l.tlsOK = true
 		}
 	}
 	if l.outgoing {
@@ -370,6 +373,12 @@ func (l *link) serverLine(p []string) {
 		return
 	case l.outgoing && conf != l.conf:
 		l.close("Expected " + l.conf.Name + ", got " + name)
+		return
+	case (conf.TLS || conf.CertFP != "") && !l.tlsOK:
+		// tls=yes (or a pinned certificate) holds both ways: such a server
+		// may not link over plaintext, and is told so before we send our
+		// own PASS.
+		l.close("TLS required for " + name)
 		return
 	case !l.outgoing && !hostAllowed(l.ip, conf.Hosts):
 		l.close("Not allowed to link from " + l.ip)

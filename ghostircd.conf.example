@@ -144,10 +144,16 @@ auto-hidden-host    no
 # NAME is the server name it gives. The password is the same on both
 # ends (at least 8 characters, no spaces or ':'). With address= and
 # autoconnect=yes this server keeps connecting to it; without address the
-# link only comes in (as from services). certfp pins its TLS certificate
-# when connecting, and requires it when it connects here (GhostIRCd
-# presents tls-cert when it connects, so pin that). hosts limits where it
-# may connect from.
+# link only comes in (as from services).
+#
+# tls=yes holds both ways: this server connects to it with TLS, and when
+# it connects here it must come over TLS (to a listen-server-tls port),
+# or it is refused before this server sends its own password. certfp
+# pins its TLS certificate when connecting, and requires it when it
+# connects here (GhostIRCd presents tls-cert when it connects, so pin
+# that); certfp implies tls=yes. Without certfp, an outgoing TLS link is
+# checked against the system's certificate authorities. hosts limits
+# where it may connect from.
 #link   irc2.example.net  password=CHANGE-ME-too address=203.0.113.20:4401 tls=yes certfp=ab12... autoconnect=yes
 #link   services.example.net password=CHANGE-ME-svc hosts=127.0.0.1
 

@@ -51,8 +51,8 @@ type Link struct {
 	Name        string   // its server name, as it gives it in SERVER
 	Address     string   // host:port to connect to; empty for links that only come in
 	Password    string   // sent and expected in PASS, the same on both ends
-	TLS         bool     // connect with TLS
-	CertFP      string   // SHA-256 of its TLS certificate; pins it (connecting) or requires it (incoming)
+	TLS         bool     // TLS both ways: connect with TLS, and accept it only over TLS
+	CertFP      string   // SHA-256 of its TLS certificate; pins it (connecting) or requires it (incoming); implies TLS
 	AutoConnect bool     // keep connecting to it while it is not linked
 	Hosts       []string // addresses it may connect from (IP or CIDR); empty for any
 }
