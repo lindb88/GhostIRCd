@@ -78,6 +78,8 @@ Atheme or newserv: try it on a test network first. See
   command, topics and kicks up to 250 characters, channel names up to 200
 - ircu rules: rfc1459 case mapping, nick rules, long nicks cut to `NICKLEN`
   (15), `~` before user names (no ident lookup yet)
+- Ident (RFC 1413): a user name confirmed by the client's ident server is
+  shown without the `~` (`ident no` to turn it off)
 - Reverse DNS for client hosts, accepted only if it resolves back
 - QuakeNet-style protection: at most 5 connections per host (an IPv4
   address or an IPv6 /64), reconnect throttling ("throttled", as ircu),
@@ -162,7 +164,8 @@ contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
    against live Atheme and newserv, and SASL through services)
 5. IRCv3: the common capabilities are done; next are SASL (PLAIN, and
    EXTERNAL with client certificates) through services, and message tags
-6. Ident lookups, `pledge`/`unveil` on OpenBSD and Capsicum on FreeBSD
+6. ~~Ident lookups~~ (done); `pledge`/`unveil` on OpenBSD and Capsicum on
+   FreeBSD
 
 ## Linking a network
 

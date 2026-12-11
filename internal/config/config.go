@@ -76,6 +76,7 @@ type Config struct {
 	ThrottlePeriod   time.Duration // quiet time after which the attempts are forgotten
 	PingInterval     time.Duration // idle time before the server sends PING
 	ResolveHostnames bool
+	Ident            bool // ask clients' ident servers (RFC 1413) for their user name
 	NickLen          int
 	SendQ            int // bytes queued to a client before it is dropped
 	RecvQ            int // bytes of unprocessed input before Excess Flood
@@ -110,6 +111,7 @@ func Defaults() *Config {
 		ThrottlePeriod:   40 * time.Second,
 		PingInterval:     120 * time.Second,
 		ResolveHostnames: true,
+		Ident:            true,
 		NickLen:          15,
 		SendQ:            40000,
 		RecvQ:            2048,
@@ -224,6 +226,8 @@ func (c *Config) set(key, value, baseDir string) error {
 		}
 	case "resolve-hostnames":
 		c.ResolveHostnames, err = parseBool(value)
+	case "ident":
+		c.Ident, err = parseBool(value)
 	case "nicklen":
 		c.NickLen, err = parseInt(value, 9)
 		if err == nil && c.NickLen > 30 {

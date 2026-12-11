@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lindb88/GhostIRCd/internal/ident"
 	"github.com/lindb88/GhostIRCd/internal/irc"
 )
 
@@ -24,6 +25,7 @@ const (
 	maxDiscard          = 64 << 10 // the most of an overlong line read and discarded before disconnecting
 	handshakeTimeout    = 15 * time.Second
 	dnsTimeout          = 5 * time.Second
+	identTimeout        = 5 * time.Second
 	registrationTimeout = 60 * time.Second
 	writeTimeout        = 30 * time.Second
 	userLen             = 10
@@ -72,6 +74,7 @@ type Client struct {
 	nick           string
 	user           string
 	realname       string
+	ident          string // user name from the client's ident server, or ""
 	registered     bool
 	invisible      bool
 	hidden         bool   // user mode +x
@@ -191,6 +194,13 @@ func (c *Client) run() {
 	go c.writer()
 	writerStarted = true
 
+	// DNS and ident at the same time; registration waits for both.
+	var identDone chan string
+	if c.s.cfg.Ident {
+		c.notice("AUTH", "*** Checking Ident")
+		identDone = make(chan string, 1)
+		go func() { identDone <- c.lookupIdent() }()
+	}
 	if c.s.cfg.ResolveHostnames {
 		c.notice("AUTH", "*** Looking up your hostname")
 		if host, ok := c.lookupHost(); ok {
@@ -198,6 +208,13 @@ func (c *Client) run() {
 			c.notice("AUTH", "*** Found your hostname")
 		} else {
 			c.notice("AUTH", "*** Couldn't look up your hostname")
+		}
+	}
+	if identDone != nil {
+		if c.ident = <-identDone; c.ident != "" {
+			c.notice("AUTH", "*** Got ident response")
+		} else {
+			c.notice("AUTH", "*** No ident response")
 		}
 	}
 
@@ -442,6 +459,32 @@ func (c *Client) describe() string {
 		return c.nick
 	}
 	return "unregistered"
+}
+
+// lookupIdent asks the client's ident server who owns the connection.
+// It returns "" unless the answer is a usable IRC user name.
+func (c *Client) lookupIdent() string {
+	local, ok1 := c.conn.LocalAddr().(*net.TCPAddr)
+	remote, ok2 := c.conn.RemoteAddr().(*net.TCPAddr)
+	if !ok1 || !ok2 {
+		return ""
+	}
+	port := c.s.identPort
+	if port == 0 {
+		port = ident.Port
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), identTimeout)
+	defer cancel()
+	user, err := ident.Query(ctx, local, remote, port)
+	if err != nil {
+		return ""
+	}
+	// Only a name that is valid as it stands, with nothing cut or
+	// dropped: a name altered to fit could pose as someone else's.
+	if len(user) > userLen || cleanUser(user, userLen) != user || user[0] == '~' {
+		return ""
+	}
+	return user
 }
 
 // lookupHost finds the client's host name by reverse DNS, and accepts it

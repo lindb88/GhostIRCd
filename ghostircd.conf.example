@@ -48,6 +48,11 @@ ping-interval   120s
 # Look up client host names by reverse DNS (confirmed by a forward lookup).
 resolve-hostnames yes
 
+# Ask each client's ident server (RFC 1413, port 113) for its user name.
+# A name from ident is shown as is; otherwise the name the client gave
+# gets a '~' in front, as on QuakeNet.
+ident           yes
+
 # Longest nick, 9 to 30 (QuakeNet uses 15).
 nicklen         15
 

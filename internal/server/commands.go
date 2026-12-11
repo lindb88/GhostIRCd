@@ -137,8 +137,13 @@ func (c *Client) handleUser(m irc.Message) {
 		c.numeric(irc.ERR_ALREADYREGISTRED, "You may not reregister")
 		return
 	}
-	// No ident lookup yet, so the user name gets ircu's '~' prefix.
-	c.user = "~" + cleanUser(m.Params[0], userLen-1)
+	// A name from ident stands as is; the one the client gave gets
+	// ircu's '~' to show it is unconfirmed.
+	if c.ident != "" {
+		c.user = c.ident
+	} else {
+		c.user = "~" + cleanUser(m.Params[0], userLen-1)
+	}
 	c.realname = truncate(m.Params[3], realnameLen)
 	c.tryRegister()
 }

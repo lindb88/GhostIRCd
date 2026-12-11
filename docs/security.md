@@ -78,6 +78,14 @@ trust, so link only servers you run, and protect them with `tls=yes`,
   names (64) are capped. A line that would still be too long is not sent
   at all (and logged as a bug), never cut, since a cut could change a
   mask, a target or a timestamp.
+- Ident replies come from the client's own machine, so they are
+  untrusted: the reply must name the exact ports of the connection, is
+  read up to 1000 bytes within 5 seconds, and its user name is used only
+  if it is a valid IRC user name of at most 10 characters as it stands,
+  with no `~`; anything else is ignored (never cleaned up or cut to fit,
+  which could make it match another user's name) and the client gets the
+  `~` name instead. A missing or slow ident server only delays
+  registration by those 5 seconds, at the same time as DNS.
 - Flood control, receive and send queues, connection limits per host,
   reconnect throttling and target limits are described in the README.
 

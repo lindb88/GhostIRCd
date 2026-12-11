@@ -72,6 +72,7 @@ type Server struct {
 	lastOversizeLog         atomic.Int64
 
 	linkPing        time.Duration // tests shorten these
+	identPort       int           // 0: ident.Port; tests use a fake ident server
 	connectInterval time.Duration
 	maxUsers        int
 

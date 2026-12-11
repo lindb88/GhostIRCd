@@ -40,6 +40,7 @@ func newTestServer(t *testing.T, edit func(*config.Config), tweak func(*Server))
 	cfg := config.Defaults()
 	cfg.ServerName = "irc.test.net"
 	cfg.ResolveHostnames = false
+	cfg.Ident = false // ident_test.go turns it on with a fake ident server
 	cfg.MaxPerIP = 0
 	cfg.TLSCert, cfg.TLSKey = writeCert(t, dir)
 	cfg.MOTDFile = filepath.Join(dir, "motd.txt")
