@@ -16,6 +16,7 @@ import (
 	"github.com/lindb88/GhostIRCd/internal/crypt"
 
 	"github.com/lindb88/GhostIRCd/internal/config"
+	"github.com/lindb88/GhostIRCd/internal/sandbox"
 	"github.com/lindb88/GhostIRCd/internal/server"
 	"github.com/lindb88/GhostIRCd/internal/version"
 )
@@ -71,12 +72,35 @@ func main() {
 	}
 	logger.Printf("%s started as %s", version.String(), cfg.ServerName)
 
+	sandboxed := false
+	if cfg.Sandbox && sandbox.Supported {
+		// After Start: the listeners are open, and the config, MOTD,
+		// certificate and G-lines are loaded.
+		policy := sandbox.Paths(
+			[]string{cfg.Path, cfg.MOTDFile, cfg.TLSCert, cfg.TLSKey},
+			[]string{cfg.GlineFile},
+		)
+		if err := sandbox.Apply(policy); err != nil {
+			srv.Shutdown("Server shutting down")
+			logger.Fatalf("sandbox: %v (set \"sandbox no\" to run without it)", err)
+		}
+		sandboxed = true
+		var paths []string
+		for _, r := range policy.Rules {
+			paths = append(paths, r.Path+" "+r.Perm)
+		}
+		logger.Printf("sandbox: %s active; files: %s", sandbox.Name, strings.Join(paths, ", "))
+	}
+
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	for sig := range sigs {
 		if sig == syscall.SIGHUP {
 			if err := srv.Reload(); err != nil {
 				logger.Printf("reload failed, keeping the old settings: %v", err)
+				if sandboxed {
+					logger.Print("(the sandbox allows only the directories used at startup; files moved elsewhere need a restart)")
+				}
 			} else {
 				logger.Print("reloaded opers, reserved nicks, MOTD and TLS certificate")
 			}

@@ -2,7 +2,8 @@
 
 An IRC server in the spirit of QuakeNet's ircu/snircd, written in Go, with
 IPv6 and TLS built in. One static binary, no dependencies outside the Go
-standard library, and the same behaviour on Linux, FreeBSD, OpenBSD, NetBSD,
+standard library apart from the Go team's `golang.org/x/sys` (for the
+OpenBSD sandbox), and the same behaviour on Linux, FreeBSD, OpenBSD, NetBSD,
 DragonFly and macOS.
 
 **Status:** early. A single server is usable, and servers link into a
@@ -78,6 +79,9 @@ Atheme or newserv: try it on a test network first. See
   command, topics and kicks up to 250 characters, channel names up to 200
 - ircu rules: rfc1459 case mapping, nick rules, long nicks cut to `NICKLEN`
   (15), `~` before user names (no ident lookup yet)
+- OpenBSD: `pledge` and `unveil` after startup, so the server can never
+  run programs and sees only its own files (`sandbox no` to turn it off;
+  see [docs/security.md](docs/security.md))
 - Ident (RFC 1413): a user name confirmed by the client's ident server is
   shown without the `~` (`ident no` to turn it off)
 - Reverse DNS for client hosts, accepted only if it resolves back
@@ -164,8 +168,9 @@ contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
    against live Atheme and newserv, and SASL through services)
 5. IRCv3: the common capabilities are done; next are SASL (PLAIN, and
    EXTERNAL with client certificates) through services, and message tags
-6. ~~Ident lookups~~ (done); `pledge`/`unveil` on OpenBSD and Capsicum on
-   FreeBSD
+6. ~~Ident lookups~~ and ~~`pledge`/`unveil` on OpenBSD~~ (done);
+   Capsicum on FreeBSD needs privilege separation first (see
+   docs/security.md)
 
 ## Linking a network
 

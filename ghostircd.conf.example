@@ -48,6 +48,14 @@ ping-interval   120s
 # Look up client host names by reverse DNS (confirmed by a forward lookup).
 resolve-hostnames yes
 
+# On OpenBSD, restrict the running server with pledge(2) and unveil(2): it
+# can then never run programs, and sees only the directories of this file,
+# the MOTD, the TLS certificate and key (read only) and the G-line file
+# (read and write), besides the system's DNS, CA and time zone files.
+# A REHASH that moves one of those files to another directory then fails
+# and keeps the old settings until a restart. Ignored on other systems.
+sandbox         yes
+
 # Ask each client's ident server (RFC 1413, port 113) for its user name.
 # A name from ident is shown as is; otherwise the name the client gave
 # gets a '~' in front, as on QuakeNet.

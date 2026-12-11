@@ -89,6 +89,41 @@ trust, so link only servers you run, and protect them with `tls=yes`,
 - Flood control, receive and send queues, connection limits per host,
   reconnect throttling and target limits are described in the README.
 
+## Sandboxing
+
+On OpenBSD the server restricts itself once it has started (its
+listeners open, its configuration, MOTD, certificate and G-lines
+loaded), unless the config says `sandbox no`:
+
+- `pledge("stdio rpath inet dns", "")`, plus `wpath cpath` when there is
+  a `gline-file`. No exec promises, so it can never run another program.
+- `unveil`: the directories of the config file, MOTD and TLS certificate
+  and key, read only (with the targets of symbolic links, for certbot's
+  `live/` links), the directory of the G-line file, read and write, and
+  the system's resolver, CA certificate and time zone files. Nothing
+  else on the system is visible to it.
+- If either call fails the server stops rather than run unrestricted.
+- REHASH still works, as long as the files stay in those directories. A
+  REHASH that names a file elsewhere fails and keeps the old settings,
+  and says a restart is needed.
+
+The end-to-end test `TestSandboxedServer` runs the real server with the
+sandbox on, on every CI system, and on OpenBSD checks that a file outside
+the allowed directories is refused.
+
+FreeBSD's Capsicum is not used yet, deliberately. Its capability mode
+takes away opening files by path and making new connections, and this
+server needs both after startup: DNS and ident lookups, outgoing server
+links, and rereading files on REHASH. Restricting only the rights of
+already open sockets would add little. Doing it properly needs privilege
+separation: a small helper process that keeps those powers and hands
+the sandboxed server what it asks for. That is a larger design change,
+left for later. (Linux has seccomp and Landlock, likewise not used yet.)
+
+The `golang.org/x/sys` module (v0.30.0, the last release that supports Go
+1.22) provides the system calls; `go.sum` pins its checksum, which
+matches the Go checksum database.
+
 ## Secrets
 
 - Operator passwords are stored as SHA-512 crypt hashes. Link passwords
