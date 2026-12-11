@@ -36,7 +36,7 @@ func TestParse(t *testing.T) {
 }
 
 func TestParseEmpty(t *testing.T) {
-	for _, line := range []string{"", "   ", ":source", ":source ", "@a=b", ":only :trailing"} {
+	for _, line := range []string{"", "   ", ":source", ":source ", "@a=b", ":only :trailing", " @", "P@SS x", "PRIV\x01MSG x", "@a :s \x02"} {
 		if _, err := Parse(line); err == nil {
 			t.Errorf("Parse(%q) gave no error", line)
 		}
@@ -135,4 +135,39 @@ func TestValidChannel(t *testing.T) {
 			t.Errorf("ValidChannel(%q) = true", n)
 		}
 	}
+}
+
+// FuzzParse checks that no client line makes the parser panic, and that a
+// parsed line survives being written out and parsed again.
+func FuzzParse(f *testing.F) {
+	for _, s := range []string{
+		"PRIVMSG #c :hello", "@a=b;c :src CMD x y :z", ":x", "@", "@ :", "CMD :", "  CMD   a  :b c",
+		"@k=\\:\\s\\\\\\ :s P", ":a!b@c NOTICE * :*** x", "\x00\r\n",
+	} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		m, err := Parse(line)
+		if err != nil {
+			return
+		}
+		again, err := Parse(m.String())
+		if err != nil {
+			t.Fatalf("%q parsed, but its String %q does not", line, m.String())
+		}
+		if again.Command != m.Command {
+			t.Fatalf("command %q became %q", m.Command, again.Command)
+		}
+	})
+}
+
+func FuzzMatch(f *testing.F) {
+	f.Add("*!*@*.example", "nick!user@host.example")
+	f.Add("a*b*c*d*e*f", "aXbXcXdXeXfX")
+	f.Fuzz(func(t *testing.T, pattern, s string) {
+		Match(pattern, s)
+		NormalizeMask(pattern)
+		ValidNick(s, 30)
+		ValidChannel(s, 200)
+	})
 }

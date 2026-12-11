@@ -19,6 +19,24 @@ type Message struct {
 // ErrEmpty is returned for a line that holds no command.
 var ErrEmpty = errors.New("irc: empty message")
 
+// ErrBadCommand is returned for a command that is neither letters nor a
+// numeric.
+var ErrBadCommand = errors.New("irc: invalid command")
+
+// validCommand reports whether c is a command name: letters, or digits
+// (numerics), at most 32 of them.
+func validCommand(c string) bool {
+	if len(c) > 32 {
+		return false
+	}
+	for i := 0; i < len(c); i++ {
+		if !(c[i] >= 'A' && c[i] <= 'Z' || c[i] >= '0' && c[i] <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // Parse parses one line, with or without its trailing CR LF.
 func Parse(line string) (Message, error) {
 	var m Message
@@ -60,6 +78,9 @@ func Parse(line string) (Message, error) {
 		}
 		if m.Command == "" {
 			m.Command = strings.ToUpper(tok)
+			if !validCommand(m.Command) {
+				return m, ErrBadCommand
+			}
 		} else {
 			m.Params = append(m.Params, tok)
 		}
