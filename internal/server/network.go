@@ -286,6 +286,7 @@ func (s *Server) newRemoteClient(node *serverNode) *Client {
 		lastActive: now,
 		channels:   make(map[*Channel]struct{}),
 		invites:    make(map[*Channel]struct{}),
+		caps:       make(map[string]bool),
 		done:       make(chan struct{}),
 		wake:       make(chan struct{}, 1),
 	}

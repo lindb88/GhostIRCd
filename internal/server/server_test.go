@@ -258,6 +258,10 @@ func TestCapHoldsRegistration(t *testing.T) {
 		t.Errorf("CAP = %+v", m)
 	}
 	c.send("CAP REQ :multi-prefix")
+	if m := c.expect("CAP"); m.Params[1] != "ACK" || m.Params[2] != "multi-prefix" {
+		t.Errorf("CAP = %+v", m)
+	}
+	c.send("CAP REQ :no-such-cap")
 	if m := c.expect("CAP"); m.Params[1] != "NAK" {
 		t.Errorf("CAP = %+v", m)
 	}

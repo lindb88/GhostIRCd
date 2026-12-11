@@ -91,7 +91,7 @@ func (c *Client) joinLocked(name, key string) {
 	c.channels[ch] = struct{}{}
 	delete(c.invites, ch)
 
-	ch.broadcast(c.from("JOIN", ch.name), nil)
+	s.announceJoinLocked(ch, c, nil)
 	ts := strconv.FormatInt(ch.created.Unix(), 10)
 	if creating {
 		modes, _ := ch.modes(true)
@@ -216,6 +216,9 @@ func (c *Client) message(m irc.Message, notice bool) {
 				}
 				mc.sendLine(line)
 			}
+			if c.has("echo-message") {
+				c.sendLine(line)
+			}
 			continue
 		}
 
@@ -237,6 +240,9 @@ func (c *Client) message(m irc.Message, notice bool) {
 			continue
 		}
 		c.deliverLocked(to, m.Command, text)
+		if to != c && c.has("echo-message") {
+			c.send(c.from(m.Command, target, text))
+		}
 		if !notice && to.away != "" {
 			c.numeric(irc.RPL_AWAY, to.nick, to.away)
 		}
@@ -369,7 +375,7 @@ func (c *Client) sendNamesLocked(ch *Channel) {
 			if !on && mc.invisible {
 				continue
 			}
-			n := ch.prefixedNick(mc)
+			n := ch.namesEntry(mc, c)
 			if size+len(n)+1 > room {
 				flush()
 			}
@@ -450,6 +456,7 @@ func (c *Client) handleInvite(m irc.Message) {
 	target.invites[ch] = struct{}{}
 	c.numeric(irc.RPL_INVITING, target.nick, ch.name)
 	target.send(c.from("INVITE", target.nick, ch.name))
+	s.inviteNotifyLocked(ch, c, target)
 	if ch.global() {
 		s.toClientLink(target, s.p10(c.num, "I", target.nick, ch.name, strconv.FormatInt(ch.created.Unix(), 10)))
 	}

@@ -20,8 +20,13 @@ Atheme or newserv: try it on a test network first. See
   certificate needs no restart
 - Client certificate fingerprints (SHA-256) are recorded, ready for services
   and SASL EXTERNAL
-- Registration: `NICK`, `USER`, `CAP` (answered, so modern clients don't
-  stall), `PING`/`PONG`, `QUIT`, the welcome numerics and `005`
+- Registration: `NICK`, `USER`, `PING`/`PONG`, `QUIT`, the welcome
+  numerics and `005`
+- IRCv3 capability negotiation (`CAP LS 302`, `REQ`, `LIST`, `END`) with
+  `server-time`, `multi-prefix`, `userhost-in-names`, `extended-join`,
+  `away-notify`, `account-notify`, `chghost`, `invite-notify`,
+  `echo-message` and `cap-notify`; these work for users on other servers
+  and services too
 - `MODE` (user modes `+i`, `+w`), `MOTD`, `LUSERS`, `VERSION`, `TIME`
 - Channels (`#` and `&`): `JOIN` (with keys, and `JOIN 0`), `PART`,
   `PRIVMSG` and `NOTICE` to channels and nicks (up to 4 targets, and
@@ -155,8 +160,8 @@ contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
 3. ~~Operators~~ (done)
 4. ~~Server links (P10) and services support~~ (done; next: testing
    against live Atheme and newserv, and SASL through services)
-5. IRCv3: SASL (PLAIN and EXTERNAL with client certificates), message tags,
-   `server-time`, `account-notify`
+5. IRCv3: the common capabilities are done; next are SASL (PLAIN, and
+   EXTERNAL with client certificates) through services, and message tags
 6. Ident lookups, `pledge`/`unveil` on OpenBSD and Capsicum on FreeBSD
 
 ## Linking a network

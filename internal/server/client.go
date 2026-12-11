@@ -86,6 +86,7 @@ type Client struct {
 	idleSince      time.Time
 	wallops        bool
 	capNegotiating bool
+	caps           map[string]bool // IRCv3 capabilities enabled (see caps.go)
 	lastActive     time.Time
 	targets        []string  // recent targets, newest first (see checkTarget)
 	nextTarget     time.Time // when the next new target is earned
@@ -119,6 +120,7 @@ func newClient(s *Server, conn net.Conn, ip string, secure bool) *Client {
 		lastActive: now,
 		channels:   make(map[*Channel]struct{}),
 		invites:    make(map[*Channel]struct{}),
+		caps:       make(map[string]bool),
 		wake:       make(chan struct{}, 1),
 		done:       make(chan struct{}),
 		final:      make(chan struct{}),
@@ -389,6 +391,10 @@ func (c *Client) sendLine(line string) {
 	}
 	if len(line) > maxBodyBytes-2 {
 		line = line[:maxBodyBytes-2]
+	}
+	if c.has("server-time") && !strings.HasPrefix(line, "@") {
+		// Tags are outside the 512 bytes of the line itself.
+		line = "@time=" + serverTime(time.Now()) + " " + line
 	}
 	b := make([]byte, 0, len(line)+2)
 	b = append(append(b, line...), '\r', '\n')

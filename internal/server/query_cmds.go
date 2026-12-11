@@ -16,11 +16,13 @@ func (c *Client) handleAway(m irc.Message) {
 		c.away = ""
 		c.numeric(irc.RPL_UNAWAY, "You are no longer marked as being away")
 		s.toLinks(nil, s.p10(c.num, "A"))
+		s.awayNotifyLocked(c)
 		return
 	}
 	c.away = truncate(m.Params[0], awayLen)
 	c.numeric(irc.RPL_NOWAWAY, "You have been marked as being away")
 	s.toLinks(nil, s.p10t(c.num, "A", c.away))
+	s.awayNotifyLocked(c)
 }
 
 func (c *Client) handleIson(m irc.Message) {
@@ -92,7 +94,7 @@ func (c *Client) handleWhois(m irc.Message) {
 			if _, on := ch.members[c]; ch.hidden() && !on && t != c && !c.oper {
 				continue
 			}
-			name := ch.statusPrefix(t) + ch.name
+			name := ch.prefixFor(t, c) + ch.name
 			if size+len(name)+1 > room {
 				c.numeric(irc.RPL_WHOISCHANNELS, t.nick, strings.Join(chans, " "))
 				chans, size = nil, 0
@@ -258,7 +260,7 @@ func (c *Client) whoReplyLocked(q whoQuery, ch *Channel, t *Client) {
 	}
 	if ch != nil {
 		chanName = ch.name
-		flags += ch.statusPrefix(t)
+		flags += ch.prefixFor(t, c)
 	}
 	if !q.whox {
 		c.numeric(irc.RPL_WHOREPLY, chanName, t.user, t.host, t.serverName(), t.nick, flags, strconv.Itoa(t.hops())+" "+t.realname)

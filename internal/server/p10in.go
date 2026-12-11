@@ -248,6 +248,7 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 	case "A":
 		if o.user != nil {
 			o.user.away = truncate(param(p, 0), awayLen)
+			s.awayNotifyLocked(o.user)
 			s.toLinks(l, raw)
 		}
 	case "AC":
@@ -470,7 +471,11 @@ func (s *Server) inAccountLocked(l *link, o origin, p []string, raw string) {
 		s.refuseLocked(o, "AC", "account name too long")
 		return
 	}
+	changed := t.account != account
 	t.account = account
+	if changed {
+		s.accountNotifyLocked(t)
+	}
 	if t.hidden {
 		old := t.host
 		s.hideHostLocked(t)
@@ -543,7 +548,7 @@ func (s *Server) newRemoteChannelLocked(name string, ts int64) *Channel {
 func (s *Server) addMemberLocked(ch *Channel, c *Client, m *member) {
 	ch.members[c] = m
 	c.channels[ch] = struct{}{}
-	ch.broadcast(irc.Message{Source: c.prefix(), Command: "JOIN", Params: []string{ch.name}}, c)
+	s.announceJoinLocked(ch, c, c)
 }
 
 // J #chans ts / C #chans ts / J 0
@@ -1035,6 +1040,7 @@ func (s *Server) inInviteLocked(l *link, o origin, p []string, raw string) {
 	}
 	if ch := s.channelLocked(p[1]); ch != nil {
 		t.invites[ch] = struct{}{}
+		s.inviteNotifyLocked(ch, o.user, t)
 	}
 	t.send(irc.Message{Source: o.display(), Command: "INVITE", Params: []string{t.nick, p[1]}})
 }

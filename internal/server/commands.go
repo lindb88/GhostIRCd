@@ -90,44 +90,6 @@ func (c *Client) handleLine(line string) {
 	}
 }
 
-// CAP: GhostIRCd offers no capabilities yet, but answers the negotiation so
-// modern clients register without waiting for a timeout.
-func (c *Client) handleCap(m irc.Message) {
-	target := c.nick
-	if target == "" {
-		target = "*"
-	}
-	sub := strings.ToUpper(m.Params[0])
-	reply := func(params ...string) {
-		c.send(irc.Message{Source: c.s.cfg.ServerName, Command: "CAP", Params: append([]string{target}, params...)})
-	}
-	switch sub {
-	case "LS":
-		if !c.registered {
-			c.capNegotiating = true
-		}
-		reply("LS", "")
-	case "LIST":
-		reply("LIST", "")
-	case "REQ":
-		if !c.registered {
-			c.capNegotiating = true
-		}
-		req := ""
-		if len(m.Params) > 1 {
-			req = m.Params[1]
-		}
-		reply("NAK", req)
-	case "END":
-		if !c.registered {
-			c.capNegotiating = false
-			c.tryRegister()
-		}
-	default:
-		c.numeric(irc.ERR_INVALIDCAPCMD, sub, "Invalid CAP command")
-	}
-}
-
 func (c *Client) handleNick(m irc.Message) {
 	if len(m.Params) == 0 || m.Params[0] == "" {
 		c.numeric(irc.ERR_NONICKNAMEGIVEN, "No nickname given")

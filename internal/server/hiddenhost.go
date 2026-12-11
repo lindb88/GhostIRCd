@@ -109,13 +109,22 @@ func (s *Server) hideHostLocked(c *Client) bool {
 		return true
 	}
 
+	// Clients with chghost get one CHGHOST line; the others see the
+	// quit and rejoin.
+	chg := irc.Message{Source: c.prefix(), Command: "CHGHOST", Params: []string{c.user, host}}.String()
 	quit := irc.Message{Source: c.prefix(), Command: "QUIT", Params: []string{"Changing host"}}.String()
 	for p := range s.peersLocked(c) {
-		p.sendLine(quit)
+		if p.has("chghost") {
+			p.sendLine(chg)
+		} else {
+			p.sendLine(quit)
+		}
+	}
+	if c.server == nil && c.has("chghost") {
+		c.sendLine(chg)
 	}
 	c.host = host
 	for ch := range c.channels {
-		ch.broadcast(c.from("JOIN", ch.name), c)
 		var changes []modeChange
 		if m := ch.members[c]; m.op {
 			changes = append(changes, modeChange{true, 'o', c.nick})
@@ -123,9 +132,19 @@ func (s *Server) hideHostLocked(c *Client) bool {
 		if m := ch.members[c]; m.voice {
 			changes = append(changes, modeChange{true, 'v', c.nick})
 		}
+		var mode string
 		if len(changes) > 0 {
 			params := append([]string{ch.name}, formatModes(changes)...)
-			ch.broadcast(irc.Message{Source: s.cfg.ServerName, Command: "MODE", Params: params}, c)
+			mode = irc.Message{Source: s.cfg.ServerName, Command: "MODE", Params: params}.String()
+		}
+		for m := range ch.members {
+			if m == c || m.has("chghost") {
+				continue
+			}
+			m.sendLine(joinLine(m, c, ch))
+			if mode != "" {
+				m.sendLine(mode)
+			}
 		}
 	}
 	return true
