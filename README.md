@@ -171,6 +171,12 @@ For services, see [docs/services.md](docs/services.md): a `link` line
 without an address (they connect in), a `uworld` line, and their own
 numeric; Atheme uses its `protocol/asuka` module.
 
+## One address for the whole network
+
+To send users to the closest server through one name (`irc.example.net`)
+with automatic failover, see [docs/round-robin.md](docs/round-robin.md)
+(Cloudflare Load Balancing, DNS only).
+
 ## Security
 
 [docs/security.md](docs/security.md) describes what linked servers and
