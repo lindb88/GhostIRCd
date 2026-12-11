@@ -67,6 +67,9 @@ type Server struct {
 	lastRefusalLog     time.Time
 	refusalsSuppressed int
 
+	lastProtoRefusal        time.Time
+	protoRefusalsSuppressed int
+
 	linkPing        time.Duration // tests shorten these
 	connectInterval time.Duration
 	maxUsers        int

@@ -33,6 +33,32 @@ func (o origin) name() string {
 
 func (o origin) trusted() bool { return o.srv.uworld }
 
+// privileged reports whether o may use a command reserved for operators
+// and services: any server (linked servers are trusted, as in ircu), a
+// user on a uworld (services) server, or an operator. ircu checks a user's
+// rights on the user's own server; GhostIRCd checks again on arrival.
+func (o origin) privileged() bool {
+	return o.user == nil || o.srv.uworld || o.user.oper
+}
+
+// refuseLocked drops a line o was not allowed to send, telling the
+// operators (at most once per 10 seconds, so it cannot flood them).
+func (s *Server) refuseLocked(o origin, token, why string) {
+	now := time.Now()
+	if now.Sub(s.lastProtoRefusal) < 10*time.Second {
+		s.protoRefusalsSuppressed++
+		return
+	}
+	more := ""
+	if s.protoRefusalsSuppressed > 0 {
+		more = fmt.Sprintf(" (and %d more since the last notice)", s.protoRefusalsSuppressed)
+	}
+	text := fmt.Sprintf("Refused %s from %s on %s: %s%s", token, o.name(), o.srv.name, why, more)
+	s.log.Print(text)
+	s.snoticeLocked(text)
+	s.lastProtoRefusal, s.protoRefusalsSuppressed = now, 0
+}
+
 // originLocked finds the source of a line from l. A source that is not
 // behind l (a "fake direction") is refused.
 func (s *Server) originLocked(l *link, src string) (origin, bool) {
@@ -92,6 +118,27 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 		return // from someone gone, or a fake direction
 	}
 	p := pl.Params
+
+	// Authorization (see docs/security.md). Refused lines are dropped,
+	// not passed on.
+	switch pl.Token {
+	case "GL", "D", "SQ", "OM", "CM", "WA":
+		if !o.privileged() {
+			s.refuseLocked(o, pl.Token, "not an operator or service")
+			return
+		}
+	case "AC":
+		// Accounts are only ever set by services.
+		if !o.srv.uworld {
+			s.refuseLocked(o, pl.Token, "accounts may only be set by a uworld (services) server")
+			return
+		}
+	case "P", "O":
+		if len(p) > 0 && strings.HasPrefix(p[0], "$") && !o.privileged() {
+			s.refuseLocked(o, pl.Token, "server-wide messages ($mask) need an operator or service")
+			return
+		}
+	}
 
 	// Numeric replies (e.g. 301) relayed to a user.
 	if len(pl.Token) == 3 && pl.Token[0] >= '0' && pl.Token[0] <= '9' && len(p) > 0 {
