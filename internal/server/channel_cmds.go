@@ -139,10 +139,16 @@ func (c *Client) handlePart(m irc.Message) {
 
 func (c *Client) handlePrivmsg(m irc.Message) { c.message(m, false) }
 func (c *Client) handleNotice(m irc.Message)  { c.message(m, true) }
+func (c *Client) handleTagmsg(m irc.Message)  { c.message(m, false) }
 
-// message delivers PRIVMSG or NOTICE. Errors are not sent for NOTICE, so
-// that two bots can never answer each other's errors forever.
+// message delivers PRIVMSG, NOTICE or TAGMSG. Errors are not sent for
+// NOTICE, so that two bots can never answer each other's errors forever.
+//
+// TAGMSG (message-tags) carries only tags, such as +typing or
+// +draft/react, and reaches only users on this server that asked for
+// message-tags: P10 has no way to carry it to other servers yet.
 func (c *Client) message(m irc.Message, notice bool) {
+	tagmsg := m.Command == "TAGMSG"
 	errorf := func(code string, params ...string) {
 		if !notice {
 			c.numeric(code, params...)
@@ -152,11 +158,14 @@ func (c *Client) message(m irc.Message, notice bool) {
 	case len(m.Params) == 0 || m.Params[0] == "":
 		errorf(irc.ERR_NORECIPIENT, "No recipient given ("+m.Command+")")
 		return
-	case len(m.Params) < 2 || m.Params[1] == "":
+	case !tagmsg && (len(m.Params) < 2 || m.Params[1] == ""):
 		errorf(irc.ERR_NOTEXTTOSEND, "No text to send")
 		return
 	}
-	text := m.Params[1]
+	text := ""
+	if !tagmsg {
+		text = m.Params[1]
+	}
 
 	s := c.s
 	s.mu.Lock()
@@ -198,7 +207,10 @@ func (c *Client) message(m irc.Message, notice bool) {
 			if !c.checkTarget(ch.name, false, notice) {
 				continue
 			}
+			mt := newMsgTags(c, m.Tags)
 			switch {
+			case tagmsg:
+				// Not carried over P10.
 			case notice && status == "@":
 				// ircu's WALLCHOPS and WALLVOICES.
 				s.toChannelLinks(ch, nil, s.p10t(c.num, "WC", ch.name, text))
@@ -209,15 +221,22 @@ func (c *Client) message(m irc.Message, notice bool) {
 			default:
 				s.toChannelLinks(ch, nil, s.p10t(c.num, "P", status+ch.name, text))
 			}
-			line := c.from(m.Command, status+ch.name, text).String()
+			msg := c.from(m.Command, status+ch.name, text)
+			if tagmsg {
+				msg.Params = msg.Params[:1]
+			}
+			line := msg.String()
 			for mc, mem := range ch.members {
 				if mc == c || (status == "@" && !mem.op) || (status == "+" && !mem.op && !mem.voice) {
 					continue
 				}
-				mc.sendLine(line)
+				if tagmsg && !mc.has("message-tags") {
+					continue
+				}
+				mc.sendTagged(mt.forClient(mc), line)
 			}
-			if c.has("echo-message") {
-				c.sendLine(line)
+			if c.has("echo-message") && (!tagmsg || c.has("message-tags")) {
+				c.sendTagged(mt.forClient(c), line)
 			}
 			continue
 		}
@@ -239,11 +258,16 @@ func (c *Client) message(m irc.Message, notice bool) {
 		if to != c && !c.checkTarget(to.nick, false, notice) {
 			continue
 		}
-		c.deliverLocked(to, m.Command, text)
-		if to != c && c.has("echo-message") {
-			c.send(c.from(m.Command, target, text))
+		mt := newMsgTags(c, m.Tags)
+		c.deliverLocked(to, m.Command, text, mt)
+		if to != c && c.has("echo-message") && (!tagmsg || c.has("message-tags")) {
+			echo := c.from(m.Command, target, text)
+			if tagmsg {
+				echo.Params = echo.Params[:1]
+			}
+			c.sendTagged(mt.forClient(c), echo.String())
 		}
-		if !notice && to.away != "" {
+		if !notice && !tagmsg && to.away != "" {
 			c.numeric(irc.RPL_AWAY, to.nick, to.away)
 		}
 	}
@@ -289,7 +313,7 @@ func (c *Client) channelMessage(m irc.Message, notice bool) {
 	if notice {
 		command = "NOTICE"
 	}
-	c.deliverLocked(to, command, m.Params[2])
+	c.deliverLocked(to, command, m.Params[2], newMsgTags(c, m.Tags))
 	if !notice && to.away != "" {
 		c.numeric(irc.RPL_AWAY, to.nick, to.away)
 	}
@@ -790,9 +814,15 @@ func cleanKey(k string) string {
 
 // deliverLocked sends a PRIVMSG or NOTICE from c to one user, local or on
 // another server.
-func (c *Client) deliverLocked(to *Client, command, text string) {
+func (c *Client) deliverLocked(to *Client, command, text string, mt *msgTags) {
+	if command == "TAGMSG" {
+		if to.server == nil && to.has("message-tags") {
+			to.sendTagged(mt.forClient(to), c.from(command, to.nick).String())
+		}
+		return // not carried over P10
+	}
 	if to.server == nil {
-		to.send(c.from(command, to.nick, text))
+		to.sendTagged(mt.forClient(to), c.from(command, to.nick, text).String())
 		return
 	}
 	token := "P"

@@ -68,7 +68,8 @@ nicklen         15
 sendq           40000
 
 # Bytes of a client's input that may wait for flood control before the
-# client is dropped with "Excess Flood".
+# client is dropped with "Excess Flood". Never less than one line of the
+# longest allowed (8703 bytes, with IRCv3 tags), whatever is set here.
 recvq           2048
 
 # ---- Hidden hosts (user mode +x) ----

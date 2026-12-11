@@ -39,6 +39,7 @@ func init() {
 		"PART":     {fn: (*Client).handlePart, minParams: 1},
 		"PRIVMSG":  {fn: (*Client).handlePrivmsg},
 		"NOTICE":   {fn: (*Client).handleNotice},
+		"TAGMSG":   {fn: (*Client).handleTagmsg, minParams: 1},
 		"CPRIVMSG": {fn: (*Client).handleCprivmsg},
 		"CNOTICE":  {fn: (*Client).handleCnotice},
 		"TOPIC":    {fn: (*Client).handleTopic, minParams: 1},
@@ -71,11 +72,20 @@ func (c *Client) handleLine(line string) {
 	}
 	body := line
 	if strings.HasPrefix(line, "@") {
-		_, body, _ = strings.Cut(line, " ")
+		var tags string
+		tags, body, _ = strings.Cut(line, " ")
+		if len(tags)+1 > maxClientTagBytes {
+			c.numeric(irc.ERR_INPUTTOOLONG, "Input line was too long")
+			return
+		}
 	}
 	if len(body) > maxBodyBytes-2 {
 		c.numeric(irc.ERR_INPUTTOOLONG, "Input line was too long")
 		return
+	}
+	if label := msg.Tags["label"]; label != "" && len(label) <= maxLabelLen && c.has("labeled-response") {
+		c.beginLabel()
+		defer c.endLabel(label)
 	}
 	cmd, ok := commands[msg.Command]
 	switch {

@@ -989,11 +989,12 @@ func (s *Server) inMessageLocked(l *link, o origin, notice bool, p []string, raw
 			return
 		}
 		line := irc.Message{Source: o.display(), Command: command, Params: []string{status + ch.name, text}}.String()
+		mt := newMsgTags(o.user, nil)
 		for m, mem := range ch.members {
 			if m.server != nil || (status == "@" && !mem.op) || (status == "+" && !mem.op && !mem.voice) {
 				continue
 			}
-			m.sendLine(line)
+			m.sendTagged(mt.forClient(m), line)
 		}
 		s.toChannelLinks(ch, l, raw)
 		return
@@ -1017,7 +1018,7 @@ func (s *Server) inMessageLocked(l *link, o origin, notice bool, p []string, raw
 		}
 		return
 	}
-	t.send(irc.Message{Source: o.display(), Command: command, Params: []string{t.nick, text}})
+	t.sendTagged(newMsgTags(o.user, nil).forClient(t), irc.Message{Source: o.display(), Command: command, Params: []string{t.nick, text}}.String())
 	if !notice && t.away != "" && o.user != nil {
 		l.send(s.p10t(s.numeric, irc.RPL_AWAY, o.user.num, t.nick, t.away))
 	}

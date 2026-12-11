@@ -89,7 +89,8 @@ type Client struct {
 	idleSince      time.Time
 	wallops        bool
 	capNegotiating bool
-	caps           map[string]bool // IRCv3 capabilities enabled (see caps.go)
+	caps           map[string]bool          // IRCv3 capabilities enabled (see caps.go)
+	label          atomic.Pointer[labelBuf] // replies to a labeled command (see tags.go)
 	lastActive     time.Time
 	targets        []string  // recent targets, newest first (see checkTarget)
 	nextTarget     time.Time // when the next new target is earned
@@ -302,7 +303,10 @@ func (c *Client) checkTimeouts(now time.Time, interval time.Duration) {
 func (c *Client) reader(lines chan<- inLine) {
 	defer close(lines)
 	r := bufio.NewReaderSize(c.conn, maxTagBytes+maxBodyBytes)
-	limit := int64(c.s.cfg.RecvQ)
+	// recvq can never be less than one line of the longest the reader
+	// accepts (IRCv3 tags and all): a single valid line must not count as
+	// Excess Flood, and an overlong one gets its 417.
+	limit := int64(max(c.s.cfg.RecvQ, maxTagBytes+maxBodyBytes))
 	for {
 		raw, err := r.ReadSlice('\n')
 		in := inLine{}
@@ -397,22 +401,10 @@ func (c *Client) lingerClose() {
 }
 
 // sendLine queues one line, without CR LF, for the client.
-func (c *Client) sendLine(line string) {
-	if c.server != nil {
-		return // remote: the network is told separately, in P10
-	}
-	select {
-	case <-c.done:
-		return
-	default:
-	}
-	if len(line) > maxBodyBytes-2 {
-		line = line[:maxBodyBytes-2]
-	}
-	if c.has("server-time") && !strings.HasPrefix(line, "@") {
-		// Tags are outside the 512 bytes of the line itself.
-		line = "@time=" + serverTime(time.Now()) + " " + line
-	}
+func (c *Client) sendLine(line string) { c.sendTagged(nil, line) }
+
+// queue puts a finished line (tags and all) on the send queue.
+func (c *Client) queue(line string) {
 	b := make([]byte, 0, len(line)+2)
 	b = append(append(b, line...), '\r', '\n')
 	c.sendMu.Lock()

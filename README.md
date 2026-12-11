@@ -28,6 +28,12 @@ Atheme or newserv: try it on a test network first. See
   `away-notify`, `account-notify`, `chghost`, `invite-notify`,
   `echo-message` and `cap-notify`; these work for users on other servers
   and services too
+- IRCv3 message tags: `message-tags` (message IDs, and client tags such as
+  `+typing`, `+draft/reply` and `+draft/react` for typing indicators,
+  replies and reactions), `TAGMSG`, `account-tag`, `batch` and
+  `labeled-response`. Message IDs and account tags also cover messages
+  from other servers; `TAGMSG` and client tags reach users on the same
+  server only, until GhostIRCd servers can pass them to each other
 - `MODE` (user modes `+i`, `+w`), `MOTD`, `LUSERS`, `VERSION`, `TIME`
 - Channels (`#` and `&`): `JOIN` (with keys, and `JOIN 0`), `PART`,
   `PRIVMSG` and `NOTICE` to channels and nicks (up to 4 targets, and
@@ -166,11 +172,25 @@ contrib/            service files for systemd, FreeBSD, OpenBSD, NetBSD
 3. ~~Operators~~ (done)
 4. ~~Server links (P10) and services support~~ (done; next: testing
    against live Atheme and newserv, and SASL through services)
-5. IRCv3: the common capabilities are done; next are SASL (PLAIN, and
-   EXTERNAL with client certificates) through services, and message tags
+5. IRCv3: the common capabilities and message tags are done
 6. ~~Ident lookups~~ and ~~`pledge`/`unveil` on OpenBSD~~ (done);
    Capsicum on FreeBSD needs privilege separation first (see
    docs/security.md)
+
+### Next generation
+
+Additive throughout: every new feature is opt-in for clients that ask
+for it, and classic clients, P10 links and services keep working.
+
+1. ~~Message foundation~~ (done): message tags, message IDs, `TAGMSG`,
+   batches and labeled responses, which carry replies, reactions and
+   typing indicators
+2. Accounts built in: registration, login and SASL (PLAIN, and EXTERNAL
+   with client certificates) in the server itself, with no separate
+   services package
+3. History: chat history and read markers, stored by the server
+4. A web client: a WebSocket listener and a GhostNet browser client
+   served by the server
 
 ## Linking a network
 

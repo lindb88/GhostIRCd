@@ -16,6 +16,10 @@ import (
 // Server.mu, and read by others only while holding it.
 var supportedCaps = map[string]bool{
 	"account-notify":    true, // ACCOUNT when a user in a shared channel logs in or out
+	"account-tag":       true, // the sender's account on its messages
+	"batch":             true, // BATCH, for labeled responses
+	"labeled-response":  true, // a client's label on the replies to its command
+	"message-tags":      true, // msgid and client tags; TAGMSG
 	"away-notify":       true, // AWAY when a user in a shared channel goes away or comes back
 	"cap-notify":        true, // CAP NEW/DEL (implied by CAP LS 302)
 	"chghost":           true, // CHGHOST instead of a quit and rejoin when a host changes
