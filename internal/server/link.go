@@ -30,6 +30,12 @@ const (
 	linkHandshakeTime = 30 * time.Second
 	linkDialTimeout   = 15 * time.Second
 	connectInterval   = 60 * time.Second
+
+	// Unauthenticated incoming server connections (before a valid
+	// SERVER line): each holds three goroutines and a socket for up to
+	// linkHandshakeTime, so they are capped, in all and per host.
+	maxPendingLinks        = 16
+	maxPendingLinksPerHost = 4
 )
 
 const (
@@ -47,6 +53,8 @@ type link struct {
 	node     *serverNode // the server at the other end, once it said SERVER
 	password string      // what it sent in PASS
 	tlsOK    bool        // the connection completed a TLS handshake (set before any line is read)
+	pending  bool        // counted in Server.pendingLinks; guarded by Server.mu
+	hostKey  string      // see Server.hostKey
 
 	// Guarded by Server.mu.
 	state      int
@@ -263,6 +271,7 @@ func (s *Server) linkPingTimeout() time.Duration {
 // linkLostLocked cleans up after a link has closed: everything behind it
 // leaves the network (a netsplit), and the other servers are told.
 func (s *Server) linkLostLocked(l *link) {
+	s.releasePendingLocked(l)
 	delete(s.links, l)
 	if l.conf != nil {
 		delete(s.connecting, l.conf.Name)
@@ -413,6 +422,7 @@ func (l *link) serverLine(p []string) {
 	s.servers[numeric] = node
 	s.serverNames[name] = node
 	l.node, l.conf, l.state = node, conf, linkUp
+	s.releasePendingLocked(l)
 	if !l.outgoing {
 		l.sendHandshake()
 	}
@@ -594,9 +604,71 @@ func (s *Server) serverAcceptLoop(l listener) {
 			return
 		default:
 		}
-		s.startLinkLocked(s.newLink(conn, false, nil))
+		ip := remoteIP(conn)
+		key := s.hostKey(ip)
+		why := ""
+		switch {
+		case !s.anyLinkAllows(ip):
+			why = "no link block allows this address"
+		case s.pendingLinks >= s.maxPendingLinks:
+			why = "too many server connections being set up"
+		case s.pendingByHost[key] >= s.maxPendingPerHost:
+			why = "too many server connections from this host"
+		}
+		if why != "" {
+			s.noteLinkRefusalLocked(ip, why)
+			s.mu.Unlock()
+			conn.Close() // nothing started, nothing to release
+			continue
+		}
+		l := s.newLink(conn, false, nil)
+		l.pending, l.hostKey = true, key
+		s.pendingLinks++
+		s.pendingByHost[key]++
+		s.startLinkLocked(l)
 		s.mu.Unlock()
 	}
+}
+
+// anyLinkAllows reports whether some link block lets ip connect: one
+// without hosts= (any address), or one whose hosts= lists it. Checked
+// when the connection arrives; serverLine checks the matching block again.
+func (s *Server) anyLinkAllows(ip string) bool {
+	for i := range s.cfg.Links {
+		if hostAllowed(ip, s.cfg.Links[i].Hosts) {
+			return true
+		}
+	}
+	return false
+}
+
+// releasePendingLocked gives back l's place among the pending server
+// connections, once: when it links, or when it closes for any reason.
+func (s *Server) releasePendingLocked(l *link) {
+	if !l.pending {
+		return
+	}
+	l.pending = false
+	s.pendingLinks--
+	if s.pendingByHost[l.hostKey]--; s.pendingByHost[l.hostKey] <= 0 {
+		delete(s.pendingByHost, l.hostKey)
+	}
+}
+
+// noteLinkRefusalLocked logs a refused server connection, at most once
+// every 10 seconds, so a flood of them cannot flood the log.
+func (s *Server) noteLinkRefusalLocked(ip, why string) {
+	now := time.Now()
+	if now.Sub(s.lastRefusalLog) < 10*time.Second {
+		s.refusalsSuppressed++
+		return
+	}
+	more := ""
+	if s.refusalsSuppressed > 0 {
+		more = fmt.Sprintf(" (and %d more refused since the last message)", s.refusalsSuppressed)
+	}
+	s.log.Printf("refused server connection from %s: %s%s", ip, why, more)
+	s.lastRefusalLog, s.refusalsSuppressed = now, 0
 }
 
 // connectLink starts a connection to a configured server.

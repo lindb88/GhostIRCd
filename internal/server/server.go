@@ -60,6 +60,13 @@ type Server struct {
 	connecting  map[string]bool // links being connected to, by name
 	nextClient  int
 
+	pendingLinks       int            // incoming server connections not yet linked
+	pendingByHost      map[string]int // the same, by hostKey
+	maxPendingLinks    int
+	maxPendingPerHost  int
+	lastRefusalLog     time.Time
+	refusalsSuppressed int
+
 	linkPing        time.Duration // tests shorten these
 	connectInterval time.Duration
 	maxUsers        int
@@ -93,16 +100,20 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 		channels: make(map[string]*Channel),
 		hosts:    make(map[string]*hostRecord),
 
-		numeric:       p10.ServerNumeric(max(cfg.Numeric, 0)),
-		servers:       make(map[string]*serverNode),
-		serverNames:   make(map[string]*serverNode),
-		numerics:      make(map[string]*Client),
-		links:         make(map[*link]struct{}),
-		connecting:    make(map[string]bool),
-		quit:          make(chan struct{}),
-		floodLag:      lagPerCommand,
-		throttleGrace: 2 * time.Minute,
-		targetDelay:   targetDelay,
+		numeric:     p10.ServerNumeric(max(cfg.Numeric, 0)),
+		servers:     make(map[string]*serverNode),
+		serverNames: make(map[string]*serverNode),
+		numerics:    make(map[string]*Client),
+		links:       make(map[*link]struct{}),
+		connecting:  make(map[string]bool),
+
+		pendingByHost:     make(map[string]int),
+		maxPendingLinks:   maxPendingLinks,
+		maxPendingPerHost: maxPendingLinksPerHost,
+		quit:              make(chan struct{}),
+		floodLag:          lagPerCommand,
+		throttleGrace:     2 * time.Minute,
+		targetDelay:       targetDelay,
 	}
 	if err := s.apply(cfg); err != nil {
 		return nil, err
