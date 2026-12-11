@@ -166,6 +166,16 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 		s.inTopicLocked(l, o, p, raw)
 	case "P", "O":
 		s.inMessageLocked(l, o, pl.Token == "O", p, raw)
+	case "WC", "WV":
+		// WALLCHOPS / WALLVOICES: a notice to a channel's ops (or ops and
+		// voices), as Atheme's ChanServ sends.
+		if len(p) >= 2 {
+			prefix := "@"
+			if pl.Token == "WV" {
+				prefix = "+"
+			}
+			s.inMessageLocked(l, o, true, []string{prefix + p[0], p[1]}, raw)
+		}
 	case "I":
 		s.inInviteLocked(l, o, p, raw)
 	case "A":
@@ -467,6 +477,9 @@ func (s *Server) inJoinLocked(l *link, o origin, create bool, p []string, raw st
 		if !irc.ValidChannel(name, channelLen) {
 			continue
 		}
+		if name[0] != '#' {
+			continue // &channels never cross a link
+		}
 		ch := s.channelLocked(name)
 		if ch != nil {
 			if _, on := ch.members[c]; on {
@@ -538,7 +551,7 @@ func (s *Server) inBurstLocked(l *link, o origin, p []string, raw string) {
 		return
 	}
 	name, ts := p[0], atoi64(p[1])
-	if !irc.ValidChannel(name, channelLen) {
+	if !irc.ValidChannel(name, channelLen) || name[0] != '#' {
 		return
 	}
 	i := 2
@@ -948,8 +961,8 @@ func (s *Server) inGlineLocked(l *link, o origin, p []string, raw string) {
 		return
 	}
 	spec := strings.TrimPrefix(p[1], "!")
-	if spec == "" {
-		return
+	if len(spec) < 2 || spec[1] == '$' {
+		return // realname ($R) and other special G-lines are not supported
 	}
 	sign, mask := spec[0], spec[1:]
 	g, err := parseGlineMask(mask)

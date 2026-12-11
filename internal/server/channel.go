@@ -61,6 +61,10 @@ func newChannel(name string) *Channel {
 	}
 }
 
+// global reports whether the channel is known to the whole network. As in
+// ircu, &channels stay on their own server.
+func (ch *Channel) global() bool { return ch.name[0] == '#' }
+
 // hidden reports whether the channel is kept from people outside it.
 func (ch *Channel) hidden() bool { return ch.secret || ch.private }
 
@@ -120,10 +124,8 @@ func (ch *Channel) modes(showKey bool) (string, []string) {
 			b.WriteByte(f.c)
 		}
 	}
-	if ch.limit > 0 {
-		b.WriteByte('l')
-		params = append(params, strconv.Itoa(ch.limit))
-	}
+	// The key comes before the limit: Atheme's P10 burst parser takes the
+	// key parameter first whatever the letter order.
 	if ch.key != "" {
 		b.WriteByte('k')
 		if showKey {
@@ -131,6 +133,10 @@ func (ch *Channel) modes(showKey bool) (string, []string) {
 		} else {
 			params = append(params, "*")
 		}
+	}
+	if ch.limit > 0 {
+		b.WriteByte('l')
+		params = append(params, strconv.Itoa(ch.limit))
 	}
 	return b.String(), params
 }

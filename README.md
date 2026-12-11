@@ -7,8 +7,10 @@ DragonFly and macOS.
 
 **Status:** early. A single server is usable, and servers link into a
 network with each other and with services over ircu's P10 protocol. The
-linking is tested against a scripted P10 peer, not yet against a live
-Atheme or newserv: try it on a test network first.
+P10 code is checked against Atheme's P10 source and tested with two
+linked servers and replayed Atheme traffic, but not yet with a running
+Atheme or newserv: try it on a test network first. See
+[docs/services.md](docs/services.md) for setting up services.
 
 ## What works now
 
@@ -165,11 +167,9 @@ ends; see the end of [ghostircd.conf.example](ghostircd.conf.example).
 A small network is a hub that the other servers connect to with
 `autoconnect=yes`, and services that connect to the hub.
 
-For services, add a `link` line without an address (they connect in),
-list them under `uworld`, and point them at the hub's `listen-server`
-port using their P10 protocol support (newserv speaks only P10; Atheme
-has P10 protocol modules). Services must use a numeric different from
-every server's.
+For services, see [docs/services.md](docs/services.md): a `link` line
+without an address (they connect in), a `uworld` line, and their own
+numeric; Atheme uses its `protocol/asuka` module.
 
 ## Testing with Ghostkit
 

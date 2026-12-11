@@ -82,6 +82,14 @@ func (s *Server) toLinks(skip *link, line string) {
 	}
 }
 
+// chanToLinks sends a P10 line about ch to every linked server, unless
+// ch is a local &channel.
+func (s *Server) chanToLinks(ch *Channel, line string) {
+	if ch.global() {
+		s.toLinks(nil, line)
+	}
+}
+
 // toChannelLinks sends a P10 line to every link behind which ch has
 // members, except skip.
 func (s *Server) toChannelLinks(ch *Channel, skip *link, line string) {

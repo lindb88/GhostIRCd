@@ -96,10 +96,10 @@ func (c *Client) joinLocked(name, key string) {
 	if creating {
 		modes, _ := ch.modes(true)
 		c.send(irc.Message{Source: s.cfg.ServerName, Command: "MODE", Params: []string{ch.name, modes}})
-		s.toLinks(nil, s.p10(c.num, "C", ch.name, ts))
-		s.toLinks(nil, s.p10(c.num, "M", ch.name, modes, ts))
+		s.chanToLinks(ch, s.p10(c.num, "C", ch.name, ts))
+		s.chanToLinks(ch, s.p10(c.num, "M", ch.name, modes, ts))
 	} else {
-		s.toLinks(nil, s.p10(c.num, "J", ch.name, ts))
+		s.chanToLinks(ch, s.p10(c.num, "J", ch.name, ts))
 	}
 	if ch.topic != "" {
 		c.sendTopicLocked(ch)
@@ -128,9 +128,9 @@ func (c *Client) handlePart(m irc.Message) {
 		msg := c.from("PART", ch.name)
 		if reason != "" {
 			msg.Params = append(msg.Params, reason)
-			s.toLinks(nil, s.p10t(c.num, "L", ch.name, reason))
+			s.chanToLinks(ch, s.p10t(c.num, "L", ch.name, reason))
 		} else {
-			s.toLinks(nil, s.p10(c.num, "L", ch.name))
+			s.chanToLinks(ch, s.p10(c.num, "L", ch.name))
 		}
 		ch.broadcast(msg, nil)
 		s.partLocked(c, ch)
@@ -198,11 +198,17 @@ func (c *Client) message(m irc.Message, notice bool) {
 			if !c.checkTarget(ch.name, false, notice) {
 				continue
 			}
-			token := "P"
-			if notice {
-				token = "O"
+			switch {
+			case notice && status == "@":
+				// ircu's WALLCHOPS and WALLVOICES.
+				s.toChannelLinks(ch, nil, s.p10t(c.num, "WC", ch.name, text))
+			case notice && status == "+":
+				s.toChannelLinks(ch, nil, s.p10t(c.num, "WV", ch.name, text))
+			case notice:
+				s.toChannelLinks(ch, nil, s.p10t(c.num, "O", status+ch.name, text))
+			default:
+				s.toChannelLinks(ch, nil, s.p10t(c.num, "P", status+ch.name, text))
 			}
-			s.toChannelLinks(ch, nil, s.p10t(c.num, token, status+ch.name, text))
 			line := c.from(m.Command, status+ch.name, text).String()
 			for mc, mem := range ch.members {
 				if mc == c || (status == "@" && !mem.op) || (status == "+" && !mem.op && !mem.voice) {
@@ -316,7 +322,7 @@ func (c *Client) handleTopic(m irc.Message) {
 	ch.topic = truncate(m.Params[1], topicLen)
 	ch.topicBy = c.nick
 	ch.topicAt = time.Now()
-	s.toLinks(nil, s.p10t(c.num, "T", ch.name, strconv.FormatInt(ch.created.Unix(), 10),
+	s.chanToLinks(ch, s.p10t(c.num, "T", ch.name, strconv.FormatInt(ch.created.Unix(), 10),
 		strconv.FormatInt(ch.topicAt.Unix(), 10), ch.topic))
 	ch.broadcast(c.from("TOPIC", ch.name, ch.topic), nil)
 }
@@ -408,7 +414,7 @@ func (c *Client) handleKick(m irc.Message) {
 			c.numeric(irc.ERR_ISCHANSERVICE, target.nick, ch.name, "Cannot kick or deop a network service")
 			continue
 		}
-		s.toLinks(nil, s.p10t(c.num, "K", ch.name, target.num, reason))
+		s.chanToLinks(ch, s.p10t(c.num, "K", ch.name, target.num, reason))
 		ch.broadcast(c.from("KICK", ch.name, target.nick, reason), nil)
 		s.partLocked(target, ch)
 	}
@@ -444,7 +450,9 @@ func (c *Client) handleInvite(m irc.Message) {
 	target.invites[ch] = struct{}{}
 	c.numeric(irc.RPL_INVITING, target.nick, ch.name)
 	target.send(c.from("INVITE", target.nick, ch.name))
-	s.toClientLink(target, s.p10(c.num, "I", target.nick, ch.name, strconv.FormatInt(ch.created.Unix(), 10)))
+	if ch.global() {
+		s.toClientLink(target, s.p10(c.num, "I", target.nick, ch.name, strconv.FormatInt(ch.created.Unix(), 10)))
+	}
 	if target.away != "" {
 		c.numeric(irc.RPL_AWAY, target.nick, target.away)
 	}
@@ -725,7 +733,7 @@ func (c *Client) handleChannelMode(m irc.Message) {
 			}
 		}
 		params := append([]string{ch.name}, formatModes(net)...)
-		s.toLinks(nil, s.p10(c.num, "M", append(params, strconv.FormatInt(ch.created.Unix(), 10))...))
+		s.chanToLinks(ch, s.p10(c.num, "M", append(params, strconv.FormatInt(ch.created.Unix(), 10))...))
 	}
 }
 

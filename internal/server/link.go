@@ -451,7 +451,9 @@ func (s *Server) sendBurstLocked(l *link) {
 	}
 
 	for _, ch := range s.channels {
-		s.burstChannelLocked(l, ch)
+		if ch.global() {
+			s.burstChannelLocked(l, ch)
+		}
 	}
 
 	now := time.Now()
