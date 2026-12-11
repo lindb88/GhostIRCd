@@ -52,8 +52,13 @@ from any server; GhostIRCd only from services, since accounts decide
 who someone is. List the services servers under `uworld`, the same on
 every server.
 
-A server that is linked can still lie about its own users (for example
-claim an operator): links are trust, so link only servers you run.
+A server that is linked can still lie about its own users: it can
+introduce them as operators, or as logged in to an account (`N … +r
+account`), which P10 needs so that logins survive a netsplit and cannot
+be checked. The rules above stop ordinary users of a linked server, and
+mistakes by its software, not a linked server that is hostile: links are
+trust, so link only servers you run, and protect them with `tls=yes`,
+`certfp=` and `hosts=`.
 
 ## Limits on input
 
