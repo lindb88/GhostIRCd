@@ -51,8 +51,8 @@ type Link struct {
 	Name        string   // its server name, as it gives it in SERVER
 	Address     string   // host:port to connect to; empty for links that only come in
 	Password    string   // sent and expected in PASS, the same on both ends
-	TLS         bool     // connect with TLS
-	CertFP      string   // SHA-256 of its TLS certificate; pins it (connecting) or requires it (incoming)
+	TLS         bool     // TLS both ways: connect with TLS, and accept it only over TLS
+	CertFP      string   // SHA-256 of its TLS certificate; pins it (connecting) or requires it (incoming); implies TLS
 	AutoConnect bool     // keep connecting to it while it is not linked
 	Hosts       []string // addresses it may connect from (IP or CIDR); empty for any
 }
@@ -164,7 +164,8 @@ func Parse(r io.Reader, baseDir string) (*Config, error) {
 			key, value = line[:i], line[i+1:]
 		}
 		value = unquote(strings.TrimSpace(value))
-		if value == "" {
+		// A quoted value of only spaces ("   ") is as empty as no value.
+		if strings.TrimSpace(value) == "" {
 			return nil, fmt.Errorf("line %d: %q needs a value", lineNo, key)
 		}
 		if err := cfg.set(strings.ToLower(key), value, baseDir); err != nil {
@@ -331,6 +332,10 @@ func (c *Config) Validate() error {
 // [certfp=FP] [autoconnect=yes] [hosts=IP,CIDR]".
 func parseLink(value string) (Link, error) {
 	fields := strings.Fields(value)
+	if len(fields) == 0 {
+		return Link{}, fmt.Errorf("link: missing server name; write: link NAME password=PW [address=host:port] ...")
+	}
+	tlsOff := false // tls=no given explicitly
 	l := Link{Name: strings.ToLower(fields[0])}
 	if !strings.Contains(l.Name, ".") || strings.ContainsAny(l.Name, "=@!*?") {
 		return l, fmt.Errorf("link: %q is not a server name; write: link NAME password=PW [address=host:port] ...", fields[0])
@@ -351,6 +356,7 @@ func parseLink(value string) (Link, error) {
 			l.Address = v
 		case "tls":
 			l.TLS, err = parseBool(v)
+			tlsOff = err == nil && !l.TLS
 		case "autoconnect":
 			l.AutoConnect, err = parseBool(v)
 		case "certfp":
@@ -375,6 +381,14 @@ func parseLink(value string) (Link, error) {
 			return l, fmt.Errorf("link %s: %s: %v", l.Name, k, err)
 		}
 	}
+	// A pinned certificate only exists over TLS: certfp turns TLS on, both
+	// for connecting and for accepting the link.
+	if l.CertFP != "" {
+		if tlsOff {
+			return l, fmt.Errorf("link %s: certfp needs TLS; remove tls=no", l.Name)
+		}
+		l.TLS = true
+	}
 	switch {
 	case len(l.Password) < 8:
 		return l, fmt.Errorf("link %s: needs password= of at least 8 characters", l.Name)
@@ -389,6 +403,9 @@ func parseLink(value string) (Link, error) {
 // parseOper reads "name password=HASH certfp=FP hosts=MASK,MASK".
 func parseOper(value string) (Oper, error) {
 	fields := strings.Fields(value)
+	if len(fields) == 0 {
+		return Oper{}, fmt.Errorf("oper: missing name; write: oper NAME password=HASH [certfp=FP] [hosts=user@host,...]")
+	}
 	o := Oper{Name: fields[0]}
 	if strings.ContainsAny(o.Name, "=@!*?") {
 		return o, fmt.Errorf("oper: %q is not a name; write: oper NAME password=HASH [certfp=FP] [hosts=user@host,...]", o.Name)

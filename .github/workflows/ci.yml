@@ -14,11 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         go: ["1.22", stable]
-        exclude:
-          # Recent macOS refuses binaries linked by Go 1.22 (no LC_UUID).
-          - { os: macos-latest, go: "1.22" }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6

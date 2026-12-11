@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	maxTagBytes         = 8191 // IRCv3 tags section, including '@' and the space
-	maxBodyBytes        = 512  // the rest of the line, including CR LF
+	maxTagBytes         = 8191     // IRCv3 tags section, including '@' and the space
+	maxBodyBytes        = 512      // the rest of the line, including CR LF
+	maxDiscard          = 64 << 10 // the most of an overlong line read and discarded before disconnecting
 	handshakeTimeout    = 15 * time.Second
 	dnsTimeout          = 5 * time.Second
 	registrationTimeout = 60 * time.Second
@@ -287,8 +288,17 @@ func (c *Client) reader(lines chan<- inLine) {
 		raw, err := r.ReadSlice('\n')
 		in := inLine{}
 		if errors.Is(err, bufio.ErrBufferFull) {
-			for errors.Is(err, bufio.ErrBufferFull) {
-				_, err = r.ReadSlice('\n')
+			// Too long: discard it and answer 417, but only so far. A
+			// client that sends more than maxDiscard without a line end is
+			// disconnected rather than read without end.
+			discarded := len(raw)
+			for errors.Is(err, bufio.ErrBufferFull) && discarded <= maxDiscard {
+				raw, err = r.ReadSlice('\n')
+				discarded += len(raw)
+			}
+			if errors.Is(err, bufio.ErrBufferFull) {
+				c.quit("Input line too long")
+				return
 			}
 			in.tooLong = true
 		} else {

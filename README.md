@@ -171,6 +171,12 @@ For services, see [docs/services.md](docs/services.md): a `link` line
 without an address (they connect in), a `uworld` line, and their own
 numeric; Atheme uses its `protocol/asuka` module.
 
+## Security
+
+[docs/security.md](docs/security.md) describes what linked servers and
+services are trusted with, the limits on connections and input, and how
+to report a vulnerability.
+
 ## Testing with Ghostkit
 
 [Ghostkit](https://github.com/lindb88/Ghostkit) has the client-side rules

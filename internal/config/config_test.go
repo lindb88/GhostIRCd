@@ -216,3 +216,52 @@ func TestLinkLines(t *testing.T) {
 		}
 	}
 }
+
+// Values that are empty, only spaces (also when quoted), or missing their
+// fields must give errors, never panics.
+func TestMalformedValues(t *testing.T) {
+	base := "name irc.t.net\nlisten 0.0.0.0:6667\nnumeric 1\n"
+	for _, line := range []string{
+		`link "   "`, "link \"\t\"", `link ""`, "link", `oper "   "`, `oper ""`, "oper",
+		`name "  "`, `uworld "   "`, `reserve-nick " "`, `listen "  "`, `cloak-key "  "`,
+		"link irc.b.test", "link irc.b.test password=", "link irc.b.test =x",
+		"link irc.b.test password=secret123 address=", "link irc.b.test password=secret123 address=nohost",
+		"oper boss", "oper boss password=", "oper boss hosts=", "oper boss certfp=",
+		`oper "boss password="`, "description", "motd \"   \"",
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%q panicked: %v", line, r)
+				}
+			}()
+			if _, err := Parse(strings.NewReader(base+line), ""); err == nil {
+				t.Errorf("%q accepted", line)
+			}
+		}()
+	}
+	// Valid lines keep working, including quoted values with inner spaces.
+	if _, err := Parse(strings.NewReader(base+`description "  A server  "`), ""); err != nil {
+		t.Errorf("quoted description: %v", err)
+	}
+	if _, err := Load("../../ghostircd.conf.example"); err != nil {
+		t.Errorf("example config: %v", err)
+	}
+}
+
+// FuzzParse checks that no config file, however broken, makes the parser
+// panic.
+func FuzzParse(f *testing.F) {
+	for _, seed := range []string{
+		"name irc.t.net\nlisten 0.0.0.0:6667\n",
+		"link \"   \"\n", "oper \"\"\n", "oper x password=$6$a$b\n",
+		"link irc.b.test password=secret123 address=1.2.3.4:5 tls=yes certfp=" + strings.Repeat("ab", 32) + "\n",
+		"listen [::1]:6667\nlisten-tls 0.0.0.0:6697\ntls-cert c\ntls-key k\n",
+		"numeric 4095\nuworld a.b\nreserve-nick X* y\nping-interval 2m\n",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, text string) {
+		Parse(strings.NewReader(text), "/tmp")
+	})
+}

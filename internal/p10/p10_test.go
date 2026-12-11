@@ -89,3 +89,27 @@ func TestFormat(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func FuzzParse(f *testing.F) {
+	for _, s := range []string{"AB N x 1 1 u h +i B]AAAB ABAAA :r", "PASS :x", "SERVER a 1", ":name G :x", "AB", " ", "AB B #c 1 :%"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		Parse(line)
+	})
+}
+
+func FuzzIP(f *testing.F) {
+	for _, s := range []string{"B]AAAB", "_AAB", "CABA24_AAH", "]]]]]]", "____", "AAA_AAA_AAA"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		ip := DecodeIP(s)
+		if ip == nil {
+			return
+		}
+		if back := DecodeIP(EncodeIP(ip)); !back.Equal(ip) {
+			t.Fatalf("%q -> %v -> %q -> %v", s, ip, EncodeIP(ip), back)
+		}
+	})
+}

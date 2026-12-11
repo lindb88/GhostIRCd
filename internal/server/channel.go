@@ -20,6 +20,7 @@ const (
 	maxModeParams = 6 // modes with a parameter in one MODE command
 	maxTargets    = 4 // targets in one PRIVMSG, NOTICE, KICK or WHOIS
 	maxWhoReplies = 500
+	maxBanLen     = 250 // longest ban mask, so that one always fits a P10 burst line
 )
 
 // All channel state is guarded by Server.mu.

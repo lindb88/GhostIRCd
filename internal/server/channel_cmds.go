@@ -641,6 +641,9 @@ func (c *Client) handleChannelMode(m irc.Message) {
 				continue
 			}
 			mask := irc.NormalizeMask(arg)
+			if len(mask) > maxBanLen {
+				continue
+			}
 			idx := -1
 			for j, b := range ch.bans {
 				if irc.Equal(b.mask, mask) {
@@ -732,8 +735,9 @@ func (c *Client) handleChannelMode(m irc.Message) {
 				}
 			}
 		}
-		params := append([]string{ch.name}, formatModes(net)...)
-		s.chanToLinks(ch, s.p10(c.num, "M", append(params, strconv.FormatInt(ch.created.Unix(), 10))...))
+		for _, line := range s.modeLines(c.num, ch.name, strconv.FormatInt(ch.created.Unix(), 10), net) {
+			s.chanToLinks(ch, line)
+		}
 	}
 }
 

@@ -33,6 +33,32 @@ func (o origin) name() string {
 
 func (o origin) trusted() bool { return o.srv.uworld }
 
+// privileged reports whether o may use a command reserved for operators
+// and services: any server (linked servers are trusted, as in ircu), a
+// user on a uworld (services) server, or an operator. ircu checks a user's
+// rights on the user's own server; GhostIRCd checks again on arrival.
+func (o origin) privileged() bool {
+	return o.user == nil || o.srv.uworld || o.user.oper
+}
+
+// refuseLocked drops a line o was not allowed to send, telling the
+// operators (at most once per 10 seconds, so it cannot flood them).
+func (s *Server) refuseLocked(o origin, token, why string) {
+	now := time.Now()
+	if now.Sub(s.lastProtoRefusal) < 10*time.Second {
+		s.protoRefusalsSuppressed++
+		return
+	}
+	more := ""
+	if s.protoRefusalsSuppressed > 0 {
+		more = fmt.Sprintf(" (and %d more since the last notice)", s.protoRefusalsSuppressed)
+	}
+	text := fmt.Sprintf("Refused %s from %s on %s: %s%s", token, o.name(), o.srv.name, why, more)
+	s.log.Print(text)
+	s.snoticeLocked(text)
+	s.lastProtoRefusal, s.protoRefusalsSuppressed = now, 0
+}
+
 // originLocked finds the source of a line from l. A source that is not
 // behind l (a "fake direction") is refused.
 func (s *Server) originLocked(l *link, src string) (origin, bool) {
@@ -69,8 +95,28 @@ func (s *Server) userLocked(ref string) *Client {
 	return nil
 }
 
+// maxAccountLen is the longest account name taken from services (ircu
+// uses 12; Atheme allows longer), so that N lines always fit.
+const maxAccountLen = 64
+
+// maxRemoteNickLen is the longest nick taken from another server; other
+// servers may allow longer nicks than this one (up to 30 here).
+const maxRemoteNickLen = 30
+
+// validRemoteUser checks a user from another server: a valid nick, and a
+// user name and host that contain nothing that would break the
+// nick!user@host form.
+func validRemoteUser(nick, user, host string) bool {
+	if !irc.ValidNick(nick, maxRemoteNickLen) || user == "" || len(user) > 64 || host == "" || len(host) > hostLen+8 {
+		return false
+	}
+	return !strings.ContainsAny(user, "!@*?,") && !strings.ContainsAny(host, "!@*?,")
+}
+
+// param is p[i], or "" if there is no such parameter (also for i < 0, as
+// in param(p, len(p)-1) when p is empty).
 func param(p []string, i int) string {
-	if i < len(p) {
+	if i >= 0 && i < len(p) {
 		return p[i]
 	}
 	return ""
@@ -92,6 +138,27 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 		return // from someone gone, or a fake direction
 	}
 	p := pl.Params
+
+	// Authorization (see docs/security.md). Refused lines are dropped,
+	// not passed on.
+	switch pl.Token {
+	case "GL", "D", "SQ", "OM", "CM", "WA":
+		if !o.privileged() {
+			s.refuseLocked(o, pl.Token, "not an operator or service")
+			return
+		}
+	case "AC":
+		// Accounts are only ever set by services.
+		if !o.srv.uworld {
+			s.refuseLocked(o, pl.Token, "accounts may only be set by a uworld (services) server")
+			return
+		}
+	case "P", "O":
+		if len(p) > 0 && strings.HasPrefix(p[0], "$") && !o.privileged() {
+			s.refuseLocked(o, pl.Token, "server-wide messages ($mask) need an operator or service")
+			return
+		}
+	}
 
 	// Numeric replies (e.g. 301) relayed to a user.
 	if len(pl.Token) == 3 && pl.Token[0] >= '0' && pl.Token[0] <= '9' && len(p) > 0 {
@@ -202,7 +269,11 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 
 // S name hops start linkts J10 NNccc [+flags] :description
 func (s *Server) inServerLocked(l *link, o origin, p []string) {
-	if o.user != nil || len(p) < 7 || len(p[5]) != 5 {
+	if o.user != nil {
+		return
+	}
+	if len(p) < 7 || len(p[5]) != 5 || !p10.ValidServerNumeric(p[5][:2]) || !p10.ValidServerName(p[0]) {
+		l.close("Protocol error: bad server introduction")
 		return
 	}
 	name, numeric := strings.ToLower(p[0]), p[5][:2]
@@ -265,6 +336,9 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 				if i < len(p)-3 {
 					if m == 'r' {
 						account, _, _ = strings.Cut(p[i], ":")
+						if len(account) > maxAccountLen {
+							account = "" // too long to be one; not taken
+						}
 					}
 					i++
 				}
@@ -275,7 +349,15 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 		return
 	}
 	numeric := p[i+1]
-	if len(numeric) != 5 || numeric[:2] != o.srv.numeric || s.numerics[numeric] != nil {
+	if !p10.ValidClientNumeric(numeric) || numeric[:2] != o.srv.numeric || s.numerics[numeric] != nil {
+		s.refuseLocked(o, "N", "bad or duplicate numeric "+numeric)
+		return
+	}
+	if !validRemoteUser(nick, user, host) {
+		// Such a user would break nick!user@host as local clients see it.
+		// Refuse it, and have it removed on the other side too.
+		s.refuseLocked(o, "N", "invalid nick, user or host for "+numeric)
+		l.send(s.p10t(s.numeric, "D", numeric, s.cfg.ServerName+" (Invalid nick, user or host)"))
 		return
 	}
 	if existing := s.nicks[irc.Fold(nick)]; existing != nil {
@@ -287,7 +369,7 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 	c := s.newRemoteClient(o.srv)
 	c.nick, c.num, c.nickTS = nick, numeric, ts
 	c.user, c.realHost, c.host = user, host, host
-	c.realname = p[len(p)-1]
+	c.realname = truncate(p[len(p)-1], realnameLen)
 	c.account = account
 	if ip := p10.DecodeIP(p[i]); ip != nil {
 		if v4 := ip.To4(); v4 != nil {
@@ -323,7 +405,9 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 func (s *Server) inNickLocked(l *link, o origin, p []string, raw string) {
 	c := o.user
 	nick, ts := param(p, 0), atoi64(param(p, 1))
-	if nick == "" {
+	if !irc.ValidNick(nick, maxRemoteNickLen) {
+		s.refuseLocked(o, "N", "invalid nick "+nick)
+		s.killLocked(c, s.cfg.ServerName, "Invalid nick", nil)
 		return
 	}
 	if ts == 0 {
@@ -382,6 +466,10 @@ func (s *Server) inAccountLocked(l *link, o origin, p []string, raw string) {
 		account = ""
 	}
 	account, _, _ = strings.Cut(account, ":")
+	if len(account) > maxAccountLen {
+		s.refuseLocked(o, "AC", "account name too long")
+		return
+	}
 	t.account = account
 	if t.hidden {
 		old := t.host
@@ -654,7 +742,7 @@ func (s *Server) inBurstLocked(l *link, o origin, p []string, raw string) {
 	}
 	if accept {
 		for _, mask := range strings.Fields(banList) {
-			if !ch.hasBan(mask) {
+			if len(mask) <= maxBanLen && !ch.hasBan(mask) {
 				ch.bans = append(ch.bans, ban{mask: mask, setBy: o.srv.name, setAt: time.Now()})
 				changes = append(changes, modeChange{true, 'b', mask})
 			}
@@ -732,7 +820,7 @@ func (s *Server) applyModeStringLocked(ch *Channel, modes string, args []string,
 			}
 		case 'b':
 			mask, ok := next()
-			if !ok {
+			if !ok || len(mask) > maxBanLen {
 				continue
 			}
 			if add && !ch.hasBan(mask) {
@@ -969,7 +1057,7 @@ func (s *Server) inGlineLocked(l *link, o origin, p []string, raw string) {
 	if err != nil && err != errBroadMask {
 		return
 	}
-	if err == errBroadMask {
+	if err == errBroadMask { // (a mask that is too long fails above, before breadth is checked)
 		// Broad masks are refused from local operators, but the network
 		// (services, other servers) decides for itself.
 		g = forceGlineMask(mask)

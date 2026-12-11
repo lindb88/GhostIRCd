@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,21 @@ const (
 	linkHandshakeTime = 30 * time.Second
 	linkDialTimeout   = 15 * time.Second
 	connectInterval   = 60 * time.Second
+
+	// P10 lines are at most 512 bytes with CR LF: maxP10Line before it.
+	// Lines from servers are held to that (a longer one closes the link),
+	// so a line relayed unchanged always fits. Lines GhostIRCd builds fit
+	// by construction: free text is shortened (p10t), channel modes are
+	// split (modeLines), masks and accounts are capped. send refuses,
+	// rather than cuts, anything longer.
+	maxP10Line  = 510
+	maxLinkLine = maxP10Line + 2
+
+	// Unauthenticated incoming server connections (before a valid
+	// SERVER line): each holds three goroutines and a socket for up to
+	// linkHandshakeTime, so they are capped, in all and per host.
+	maxPendingLinks        = 16
+	maxPendingLinksPerHost = 4
 )
 
 const (
@@ -46,6 +62,9 @@ type link struct {
 	conf     *config.Link
 	node     *serverNode // the server at the other end, once it said SERVER
 	password string      // what it sent in PASS
+	tlsOK    bool        // the connection completed a TLS handshake (set before any line is read)
+	pending  bool        // counted in Server.pendingLinks; guarded by Server.mu
+	hostKey  string      // see Server.hostKey
 
 	// Guarded by Server.mu.
 	state      int
@@ -66,6 +85,14 @@ type link struct {
 
 func (l *link) linked() bool { return l.state == linkUp }
 
+// needsTLS reports whether a link block allows only TLS: tls=yes, or a
+// pinned certificate (certfp), which can only be checked over TLS. The
+// config parser already turns TLS on for certfp; this holds for links
+// set up any other way too.
+func needsTLS(conf *config.Link) bool {
+	return conf != nil && (conf.TLS || conf.CertFP != "")
+}
+
 func (l *link) name() string {
 	switch {
 	case l.node != nil:
@@ -82,6 +109,13 @@ func (l *link) send(line string) {
 	case <-l.done:
 		return
 	default:
+	}
+	if len(line) > maxP10Line {
+		// Cutting a line could change what it says (a ban mask, a target,
+		// a TS), so it is not sent at all. Lines are built to fit, so this
+		// would be a bug: log it.
+		l.s.noteOversize(l.name(), line)
+		return
 	}
 	b := append([]byte(line), '\r', '\n')
 	l.sendMu.Lock()
@@ -174,26 +208,37 @@ func (l *link) run() {
 		cancel()
 		if err != nil {
 			l.close("TLS handshake failed: " + err.Error())
+		} else {
+			l.tlsOK = true
 		}
 	}
 	if l.outgoing {
+		// PASS carries the link password: never send it unless the TLS
+		// handshake, with its certificate check, has succeeded where TLS
+		// is required.
 		s.mu.Lock()
-		l.sendHandshake()
+		if needsTLS(l.conf) && !l.tlsOK {
+			l.close("TLS required for " + l.conf.Name + "; not sending the password")
+		} else {
+			l.sendHandshake()
+		}
 		s.mu.Unlock()
 	}
 	go l.pinger()
 
-	r := bufio.NewReaderSize(l.conn, 8192)
+	// The buffer holds one line at most: a longer one (or data without a
+	// line end) fills it, and the link is closed at once instead of the
+	// rest being read and thrown away.
+	r := bufio.NewReaderSize(l.conn, maxLinkLine)
 	for {
 		select {
 		case <-l.done:
 		default:
 			raw, err := r.ReadSlice('\n')
-			if errors.Is(err, bufio.ErrBufferFull) {
-				for errors.Is(err, bufio.ErrBufferFull) {
-					_, err = r.ReadSlice('\n')
-				}
-				continue
+			if errors.Is(err, bufio.ErrBufferFull) ||
+				(err == nil && len(strings.TrimRight(string(raw), "\r\n")) > maxP10Line) {
+				l.close(fmt.Sprintf("Line too long (P10 allows %d bytes with CR LF)", maxLinkLine))
+				break
 			}
 			if err != nil {
 				if errors.Is(err, io.EOF) {
@@ -210,7 +255,7 @@ func (l *link) run() {
 			s.mu.Lock()
 			l.lastActive = time.Now()
 			l.pingSent = false
-			l.handle(line)
+			l.handleSafely(line)
 			s.mu.Unlock()
 			continue
 		}
@@ -260,6 +305,7 @@ func (s *Server) linkPingTimeout() time.Duration {
 // linkLostLocked cleans up after a link has closed: everything behind it
 // leaves the network (a netsplit), and the other servers are told.
 func (s *Server) linkLostLocked(l *link) {
+	s.releasePendingLocked(l)
 	delete(s.links, l)
 	if l.conf != nil {
 		delete(s.connecting, l.conf.Name)
@@ -282,6 +328,18 @@ func (l *link) sendHandshake() {
 	l.send(s.p10t("", "PASS", l.conf.Password))
 	l.send(s.p10t("", "SERVER", s.cfg.ServerName, "1", strconv.FormatInt(s.created.Unix(), 10),
 		strconv.FormatInt(time.Now().Unix(), 10), "J10", s.numeric+"]]]", "+h6", s.cfg.Description))
+}
+
+// handleSafely handles a line, and closes the link rather than let a bug
+// triggered by what another server sends bring down the whole server.
+func (l *link) handleSafely(raw string) {
+	defer func() {
+		if r := recover(); r != nil {
+			l.s.log.Printf("panic handling a line from %s: %v\n%s", l.name(), r, debug.Stack())
+			l.close("Protocol error")
+		}
+	}()
+	l.handle(raw)
 }
 
 func (l *link) handle(raw string) {
@@ -371,6 +429,12 @@ func (l *link) serverLine(p []string) {
 	case l.outgoing && conf != l.conf:
 		l.close("Expected " + l.conf.Name + ", got " + name)
 		return
+	case needsTLS(conf) && !l.tlsOK:
+		// tls=yes (or a pinned certificate) holds both ways: such a server
+		// may not link over plaintext, and is told so before we send our
+		// own PASS.
+		l.close("TLS required for " + name)
+		return
 	case !l.outgoing && !hostAllowed(l.ip, conf.Hosts):
 		l.close("Not allowed to link from " + l.ip)
 		return
@@ -383,8 +447,11 @@ func (l *link) serverLine(p []string) {
 	case !(strings.HasPrefix(proto, "J") || strings.HasPrefix(proto, "P")) || !strings.HasSuffix(proto, "10"):
 		l.close("Not a P10 server")
 		return
-	case len(numcap) != 5:
+	case len(numcap) != 5 || !p10.ValidServerNumeric(numcap[:2]):
 		l.close("Bad numeric")
+		return
+	case !p10.ValidServerName(name):
+		l.close("Bad server name")
 		return
 	}
 	numeric := numcap[:2]
@@ -404,6 +471,7 @@ func (l *link) serverLine(p []string) {
 	s.servers[numeric] = node
 	s.serverNames[name] = node
 	l.node, l.conf, l.state = node, conf, linkUp
+	s.releasePendingLocked(l)
 	if !l.outgoing {
 		l.sendHandshake()
 	}
@@ -490,64 +558,54 @@ func (s *Server) burstChannelLocked(l *link, ch *Channel) {
 	rank := map[string]int{"": 0, "v": 1, "o": 2, "ov": 3}
 	sort.Slice(entries, func(i, j int) bool { return rank[entries[i].status] < rank[entries[j].status] })
 
+	// Every line stays within P10's 512 bytes (510 before CR LF): the
+	// first carries the modes, further lines repeat only the channel and
+	// TS, and bans come last on lines of their own.
 	ts := strconv.FormatInt(ch.created.Unix(), 10)
-	head := []string{ch.name, ts}
+	base := s.numeric + " B " + ch.name + " " + ts
+	prefix := base
 	if modes, args := ch.modes(true); modes != "+" {
-		head = append(head, modes)
-		head = append(head, args...)
-	}
-	const room = 400
-	line := func(members string, bans string, withHead bool) {
-		params := []string{ch.name, ts}
-		if withHead {
-			params = head
-		}
-		if members != "" {
-			params = append(params, members)
-		}
-		if bans != "" {
-			l.send(s.p10t(s.numeric, "B", append(params, "%"+bans)...))
-			return
-		}
-		l.send(s.p10(s.numeric, "B", params...))
+		prefix += " " + strings.Join(append([]string{modes}, args...), " ")
 	}
 
-	first := true
-	var b strings.Builder
+	var members strings.Builder
 	last := ""
 	for _, e := range entries {
 		tok := e.num
 		if e.status != last {
 			tok += ":" + e.status
-			last = e.status
 		}
-		if b.Len()+len(tok)+1 > room {
-			line(b.String(), "", first)
-			first = false
-			b.Reset()
+		if members.Len() > 0 && len(prefix)+1+members.Len()+1+len(tok) > maxP10Line {
+			l.send(prefix + " " + members.String())
+			prefix = base
+			members.Reset()
 			tok = e.num
 			if e.status != "" {
 				tok += ":" + e.status
 			}
 		}
-		if b.Len() > 0 {
-			b.WriteByte(',')
+		last = e.status
+		if members.Len() > 0 {
+			members.WriteByte(',')
 		}
-		b.WriteString(tok)
+		members.WriteString(tok)
 	}
-	var bans []string
-	size := 0
+	l.send(prefix + " " + members.String())
+
+	var bans strings.Builder
 	for _, bn := range ch.bans {
-		if size+len(bn.mask)+1 > room {
-			line(b.String(), strings.Join(bans, " "), first)
-			first = false
-			b.Reset()
-			bans, size = nil, 0
+		if bans.Len() > 0 && len(base)+3+bans.Len()+1+len(bn.mask) > maxP10Line {
+			l.send(base + " :%" + bans.String())
+			bans.Reset()
 		}
-		bans = append(bans, bn.mask)
-		size += len(bn.mask) + 1
+		if bans.Len() > 0 {
+			bans.WriteByte(' ')
+		}
+		bans.WriteString(bn.mask)
 	}
-	line(b.String(), strings.Join(bans, " "), first)
+	if bans.Len() > 0 {
+		l.send(base + " :%" + bans.String())
+	}
 
 	if ch.topic != "" {
 		l.send(s.p10t(s.numeric, "T", ch.name, ts, strconv.FormatInt(ch.topicAt.Unix(), 10), ch.topic))
@@ -585,9 +643,71 @@ func (s *Server) serverAcceptLoop(l listener) {
 			return
 		default:
 		}
-		s.startLinkLocked(s.newLink(conn, false, nil))
+		ip := remoteIP(conn)
+		key := s.hostKey(ip)
+		why := ""
+		switch {
+		case !s.anyLinkAllows(ip):
+			why = "no link block allows this address"
+		case s.pendingLinks >= s.maxPendingLinks:
+			why = "too many server connections being set up"
+		case s.pendingByHost[key] >= s.maxPendingPerHost:
+			why = "too many server connections from this host"
+		}
+		if why != "" {
+			s.noteLinkRefusalLocked(ip, why)
+			s.mu.Unlock()
+			conn.Close() // nothing started, nothing to release
+			continue
+		}
+		l := s.newLink(conn, false, nil)
+		l.pending, l.hostKey = true, key
+		s.pendingLinks++
+		s.pendingByHost[key]++
+		s.startLinkLocked(l)
 		s.mu.Unlock()
 	}
+}
+
+// anyLinkAllows reports whether some link block lets ip connect: one
+// without hosts= (any address), or one whose hosts= lists it. Checked
+// when the connection arrives; serverLine checks the matching block again.
+func (s *Server) anyLinkAllows(ip string) bool {
+	for i := range s.cfg.Links {
+		if hostAllowed(ip, s.cfg.Links[i].Hosts) {
+			return true
+		}
+	}
+	return false
+}
+
+// releasePendingLocked gives back l's place among the pending server
+// connections, once: when it links, or when it closes for any reason.
+func (s *Server) releasePendingLocked(l *link) {
+	if !l.pending {
+		return
+	}
+	l.pending = false
+	s.pendingLinks--
+	if s.pendingByHost[l.hostKey]--; s.pendingByHost[l.hostKey] <= 0 {
+		delete(s.pendingByHost, l.hostKey)
+	}
+}
+
+// noteLinkRefusalLocked logs a refused server connection, at most once
+// every 10 seconds, so a flood of them cannot flood the log.
+func (s *Server) noteLinkRefusalLocked(ip, why string) {
+	now := time.Now()
+	if now.Sub(s.lastRefusalLog) < 10*time.Second {
+		s.refusalsSuppressed++
+		return
+	}
+	more := ""
+	if s.refusalsSuppressed > 0 {
+		more = fmt.Sprintf(" (and %d more refused since the last message)", s.refusalsSuppressed)
+	}
+	s.log.Printf("refused server connection from %s: %s%s", ip, why, more)
+	s.lastRefusalLog, s.refusalsSuppressed = now, 0
 }
 
 // connectLink starts a connection to a configured server.
@@ -608,7 +728,7 @@ func (s *Server) connectLink(conf *config.Link) error {
 	s.mu.Unlock()
 
 	conn, err := net.DialTimeout("tcp", conf.Address, linkDialTimeout)
-	if err == nil && conf.TLS {
+	if err == nil && needsTLS(conf) {
 		host, _, _ := net.SplitHostPort(conf.Address)
 		tcfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 		if cert := s.cert.Load(); cert != nil {
