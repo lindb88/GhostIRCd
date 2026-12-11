@@ -21,6 +21,10 @@ import (
 
 const maxGlineDuration = 365 * 24 * time.Hour
 
+// maxGlineMask is the longest G-line mask, so that a GL line always fits
+// in P10's 512 bytes with its times and reason.
+const maxGlineMask = 200
+
 type gline struct {
 	mask    string // user@host, normalized
 	user    string
@@ -38,6 +42,9 @@ var errBroadMask = errors.New("mask is too broad")
 func parseGlineMask(mask string) (*gline, error) {
 	if !strings.Contains(mask, "@") {
 		mask = "*@" + mask
+	}
+	if len(mask) > maxGlineMask {
+		return nil, fmt.Errorf("mask is longer than %d characters", maxGlineMask)
 	}
 	at := strings.LastIndexByte(mask, '@')
 	g := &gline{user: mask[:at], host: strings.ToLower(mask[at+1:])}

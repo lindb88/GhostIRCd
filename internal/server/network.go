@@ -113,9 +113,69 @@ func (s *Server) p10(source, token string, params ...string) string {
 	return p10.Format(source, token, false, params...)
 }
 
-// p10t is p10 with the last parameter always written as trailing.
+// p10t is p10 with the last parameter written as trailing. That
+// parameter must be free text (a message, reason, topic, description):
+// if the line would be longer than P10 allows, only that text is
+// shortened, at a UTF-8 boundary. Targets, modes and masks never are.
 func (s *Server) p10t(source, token string, params ...string) string {
-	return p10.Format(source, token, true, params...)
+	line := p10.Format(source, token, true, params...)
+	if over := len(line) - maxP10Line; over > 0 && len(params) > 0 {
+		text := params[len(params)-1]
+		if over > len(text) {
+			return line // nothing of the structure is cut; send refuses it
+		}
+		short := append([]string(nil), params...) // the caller's slice is left alone
+		short[len(short)-1] = cutUTF8(text, len(text)-over)
+		line = p10.Format(source, token, true, short...)
+	}
+	return line
+}
+
+// cutUTF8 cuts s to at most n bytes without splitting a UTF-8 character.
+func cutUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && n < len(s) && s[n]&0xC0 == 0x80 {
+		n--
+	}
+	return s[:n]
+}
+
+// modeLines writes channel mode changes (users as numerics) as M lines
+// of at most maxP10Line, each complete with its modes, their parameters
+// and the channel's TS.
+func (s *Server) modeLines(source, channel, ts string, changes []modeChange) []string {
+	var lines []string
+	for len(changes) > 0 {
+		n := 1
+		for n < len(changes) {
+			params := append([]string{channel}, formatModes(changes[:n+1])...)
+			if len(p10.Format(source, "M", false, append(params, ts)...)) > maxP10Line {
+				break
+			}
+			n++
+		}
+		params := append([]string{channel}, formatModes(changes[:n])...)
+		lines = append(lines, p10.Format(source, "M", false, append(params, ts)...))
+		changes = changes[n:]
+	}
+	return lines
+}
+
+// noteOversize logs a line that was not sent for being too long, at most
+// once a minute.
+func (s *Server) noteOversize(to, line string) {
+	now := time.Now().Unix()
+	last := s.lastOversizeLog.Load()
+	if now-last < 60 || !s.lastOversizeLog.CompareAndSwap(last, now) {
+		return
+	}
+	token := line
+	if f := strings.Fields(line); len(f) > 1 {
+		token = f[1]
+	}
+	s.log.Printf("BUG: not sending a %d-byte %s line to %s (P10 allows %d)", len(line), token, to, maxP10Line)
 }
 
 // ---- numerics ----

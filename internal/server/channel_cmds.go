@@ -735,8 +735,9 @@ func (c *Client) handleChannelMode(m irc.Message) {
 				}
 			}
 		}
-		params := append([]string{ch.name}, formatModes(net)...)
-		s.chanToLinks(ch, s.p10(c.num, "M", append(params, strconv.FormatInt(ch.created.Unix(), 10))...))
+		for _, line := range s.modeLines(c.num, ch.name, strconv.FormatInt(ch.created.Unix(), 10), net) {
+			s.chanToLinks(ch, line)
+		}
 	}
 }
 

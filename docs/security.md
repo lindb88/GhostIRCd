@@ -68,8 +68,16 @@ trust, so link only servers you run, and protect them with `tls=yes`,
 - Client lines: 512 bytes plus 8191 for IRCv3 tags; longer lines get
   417 and are discarded, and a client that sends more than 64 KiB
   without a line end is disconnected.
-- Server lines: at most 1024 bytes (P10 lines are at most 512); a server
-  that sends a longer line, or data without a line end, is disconnected.
+- Server lines: at most 512 bytes with CR LF, as P10 says; a server that
+  sends a longer line, or data without a line end, is disconnected. So a
+  line relayed from one server to another is always passed on unchanged.
+- Lines GhostIRCd builds always fit too: only free text (messages,
+  reasons, topics, descriptions) is ever shortened, at a UTF-8 boundary;
+  channel mode changes are split over several complete `M` lines; burst
+  lines are measured; ban masks (250), G-line masks (200) and account
+  names (64) are capped. A line that would still be too long is not sent
+  at all (and logged as a bug), never cut, since a cut could change a
+  mask, a target or a timestamp.
 - Flood control, receive and send queues, connection limits per host,
   reconnect throttling and target limits are described in the README.
 

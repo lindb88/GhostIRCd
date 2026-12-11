@@ -69,6 +69,7 @@ type Server struct {
 
 	lastProtoRefusal        time.Time
 	protoRefusalsSuppressed int
+	lastOversizeLog         atomic.Int64
 
 	linkPing        time.Duration // tests shorten these
 	connectInterval time.Duration

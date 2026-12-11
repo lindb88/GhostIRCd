@@ -32,12 +32,14 @@ const (
 	linkDialTimeout   = 15 * time.Second
 	connectInterval   = 60 * time.Second
 
-	// P10 lines are at most 512 bytes with CR LF. GhostIRCd never sends
-	// more than maxP10Line before CR LF, and reads lines of up to
-	// maxLinkLine (twice the protocol's limit, so that no valid line is
-	// refused); a server that sends a longer line is disconnected.
+	// P10 lines are at most 512 bytes with CR LF: maxP10Line before it.
+	// Lines from servers are held to that (a longer one closes the link),
+	// so a line relayed unchanged always fits. Lines GhostIRCd builds fit
+	// by construction: free text is shortened (p10t), channel modes are
+	// split (modeLines), masks and accounts are capped. send refuses,
+	// rather than cuts, anything longer.
 	maxP10Line  = 510
-	maxLinkLine = 1024
+	maxLinkLine = maxP10Line + 2
 
 	// Unauthenticated incoming server connections (before a valid
 	// SERVER line): each holds three goroutines and a socket for up to
@@ -109,7 +111,11 @@ func (l *link) send(line string) {
 	default:
 	}
 	if len(line) > maxP10Line {
-		line = line[:maxP10Line] // never pass on more than P10 allows
+		// Cutting a line could change what it says (a ban mask, a target,
+		// a TS), so it is not sent at all. Lines are built to fit, so this
+		// would be a bug: log it.
+		l.s.noteOversize(l.name(), line)
+		return
 	}
 	b := append([]byte(line), '\r', '\n')
 	l.sendMu.Lock()
@@ -229,8 +235,9 @@ func (l *link) run() {
 		case <-l.done:
 		default:
 			raw, err := r.ReadSlice('\n')
-			if errors.Is(err, bufio.ErrBufferFull) {
-				l.close(fmt.Sprintf("Line too long (over %d bytes)", maxLinkLine))
+			if errors.Is(err, bufio.ErrBufferFull) ||
+				(err == nil && len(strings.TrimRight(string(raw), "\r\n")) > maxP10Line) {
+				l.close(fmt.Sprintf("Line too long (P10 allows %d bytes with CR LF)", maxLinkLine))
 				break
 			}
 			if err != nil {

@@ -95,6 +95,10 @@ func (s *Server) userLocked(ref string) *Client {
 	return nil
 }
 
+// maxAccountLen is the longest account name taken from services (ircu
+// uses 12; Atheme allows longer), so that N lines always fit.
+const maxAccountLen = 64
+
 // maxRemoteNickLen is the longest nick taken from another server; other
 // servers may allow longer nicks than this one (up to 30 here).
 const maxRemoteNickLen = 30
@@ -332,6 +336,9 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 				if i < len(p)-3 {
 					if m == 'r' {
 						account, _, _ = strings.Cut(p[i], ":")
+						if len(account) > maxAccountLen {
+							account = "" // too long to be one; not taken
+						}
 					}
 					i++
 				}
@@ -459,6 +466,10 @@ func (s *Server) inAccountLocked(l *link, o origin, p []string, raw string) {
 		account = ""
 	}
 	account, _, _ = strings.Cut(account, ":")
+	if len(account) > maxAccountLen {
+		s.refuseLocked(o, "AC", "account name too long")
+		return
+	}
 	t.account = account
 	if t.hidden {
 		old := t.host
@@ -1046,7 +1057,7 @@ func (s *Server) inGlineLocked(l *link, o origin, p []string, raw string) {
 	if err != nil && err != errBroadMask {
 		return
 	}
-	if err == errBroadMask {
+	if err == errBroadMask { // (a mask that is too long fails above, before breadth is checked)
 		// Broad masks are refused from local operators, but the network
 		// (services, other servers) decides for itself.
 		g = forceGlineMask(mask)
