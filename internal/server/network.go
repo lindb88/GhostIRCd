@@ -30,6 +30,7 @@ type serverNode struct {
 	via     *link       // our direct link it is reached through
 	uworld  bool        // trusted as services
 	service bool        // it said +s (a services server)
+	ghost   bool        // it said +G (a GhostIRCd server: XR and XS)
 }
 
 func (n *serverNode) uplinkName(s *Server) string {

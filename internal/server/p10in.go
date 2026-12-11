@@ -148,9 +148,22 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 			return
 		}
 	case "AC":
-		// Accounts are only ever set by services.
+		// Accounts are set by services, or by a server for its own users
+		// (as it already may in N, with +r): that is how GhostIRCd's
+		// built-in accounts reach the network.
 		if !o.srv.uworld {
-			s.refuseLocked(o, pl.Token, "accounts may only be set by a uworld (services) server")
+			if t := s.userLocked(param(p, 0)); o.user != nil || t == nil || t.server != o.srv {
+				s.refuseLocked(o, pl.Token, "accounts may only be set by services or the user's own server")
+				return
+			}
+		}
+	case "XR", "XS":
+		if o.user != nil {
+			s.refuseLocked(o, pl.Token, "account requests come from servers")
+			return
+		}
+		if pl.Token == "XS" && !strings.EqualFold(o.srv.name, s.cfg.AccountServer) {
+			s.refuseLocked(o, pl.Token, "account answers come from the account server")
 			return
 		}
 	case "P", "O":
@@ -253,6 +266,10 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 		}
 	case "AC":
 		s.inAccountLocked(l, o, p, raw)
+	case "XR":
+		s.inAccountRequestLocked(l, o, p, raw)
+	case "XS":
+		s.inAccountReplyLocked(l, o, p, raw)
 	case "WA":
 		line := irc.Message{Source: o.display(), Command: "WALLOPS", Params: []string{param(p, 0)}}.String()
 		for c := range s.clients {
@@ -291,6 +308,7 @@ func (s *Server) inServerLocked(l *link, o origin, p []string) {
 		name: name, desc: p[len(p)-1], numeric: numeric, hops: o.srv.hops + 1,
 		start: atoi64(p[2]), linkTS: atoi64(p[3]), uplink: o.srv, via: l,
 		uworld: s.isUworld(name), service: strings.Contains(flags, "s"),
+		ghost: strings.Contains(flags, "G"),
 	}
 	s.servers[numeric] = n
 	s.serverNames[name] = n

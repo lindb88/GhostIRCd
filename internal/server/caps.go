@@ -31,10 +31,35 @@ var supportedCaps = map[string]bool{
 	"userhost-in-names": true, // nick!user@host in NAMES
 }
 
-func capList() string {
-	names := make([]string, 0, len(supportedCaps))
+// accountCaps are offered only on a network with built-in accounts
+// (account-server set), with their CAP 302 values.
+var accountCaps = map[string]string{
+	"sasl":                       saslMechs,
+	"draft/account-registration": "before-connect,custom-account-name",
+}
+
+// capOffered says whether this server offers the capability.
+func (s *Server) capOffered(name string) bool {
+	if supportedCaps[name] {
+		return true
+	}
+	_, ok := accountCaps[name]
+	return ok && s.accountsAvailable()
+}
+
+// capList is the CAP LS answer; with CAP 302, capabilities have values.
+func (s *Server) capList(v302 bool) string {
+	names := make([]string, 0, len(supportedCaps)+len(accountCaps))
 	for name := range supportedCaps {
 		names = append(names, name)
+	}
+	if s.accountsAvailable() {
+		for name, value := range accountCaps {
+			if v302 {
+				name += "=" + value
+			}
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 	return strings.Join(names, " ")
@@ -59,13 +84,14 @@ func (c *Client) handleCap(m irc.Message) {
 		if !c.registered {
 			c.capNegotiating = true
 		}
-		if len(m.Params) > 1 && m.Params[1] >= "302" {
+		v302 := len(m.Params) > 1 && m.Params[1] >= "302"
+		if v302 {
 			// CAP 302 implies cap-notify.
 			s.mu.Lock()
 			c.caps["cap-notify"] = true
 			s.mu.Unlock()
 		}
-		reply("LS", capList())
+		reply("LS", s.capList(v302))
 	case "LIST":
 		var on []string
 		for name, enabled := range c.caps {
@@ -86,7 +112,7 @@ func (c *Client) handleCap(m irc.Message) {
 		// All or nothing: one unknown capability refuses the request.
 		fields := strings.Fields(req)
 		for _, f := range fields {
-			if !supportedCaps[strings.TrimPrefix(f, "-")] {
+			if !s.capOffered(strings.TrimPrefix(f, "-")) {
 				reply("NAK", req)
 				return
 			}

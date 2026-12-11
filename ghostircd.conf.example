@@ -48,6 +48,19 @@ ping-interval   120s
 # Look up client host names by reverse DNS (confirmed by a forward lookup).
 resolve-hostnames yes
 
+# ---- Accounts ----
+#
+# One server on the network keeps every account; name it here on every
+# server. Users register with REGISTER and log in with SASL (PLAIN, or
+# EXTERNAL with a client certificate); the other servers pass those to
+# the account server over TLS links. Without account-server, there are
+# no built-in accounts (external services can still set them).
+#account-server  irc.example.net
+#
+# Only on the account server: where the accounts are kept (password
+# hashes; the file is created readable by its owner only).
+#account-file    /var/db/ghostircd/accounts.json
+
 # On OpenBSD, restrict the running server with pledge(2) and unveil(2): it
 # can then never run programs, and sees only the directories of this file,
 # the MOTD, the TLS certificate and key (read only) and the G-line file

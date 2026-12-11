@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lindb88/GhostIRCd/internal/accounts"
 	"github.com/lindb88/GhostIRCd/internal/config"
 	"github.com/lindb88/GhostIRCd/internal/irc"
 	"github.com/lindb88/GhostIRCd/internal/nickres"
@@ -58,6 +59,13 @@ type Server struct {
 	numerics    map[string]*Client     // every registered user, local and remote, by numeric
 	links       map[*link]struct{}
 	connecting  map[string]bool // links being connected to, by name
+
+	// Built-in accounts (accounts.go).
+	accounts    *accounts.Store // only on the account server
+	acctSem     chan struct{}
+	acctPending map[string]*acctPending // requests to the account server, by reqid
+	acctSeq     uint64
+	regAttempts map[string][]time.Time // REGISTER attempts, by hostKey
 	nextClient  int
 
 	pendingLinks       int            // incoming server connections not yet linked
@@ -112,6 +120,10 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 		links:       make(map[*link]struct{}),
 		connecting:  make(map[string]bool),
 
+		acctSem:     make(chan struct{}, acctWorkers),
+		acctPending: make(map[string]*acctPending),
+		regAttempts: make(map[string][]time.Time),
+
 		pendingByHost:     make(map[string]int),
 		maxPendingLinks:   maxPendingLinks,
 		maxPendingPerHost: maxPendingLinksPerHost,
@@ -125,6 +137,14 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 	}
 	if err := s.loadGlines(); err != nil {
 		return nil, err
+	}
+	if cfg.IsAccountServer() {
+		store, err := accounts.Open(cfg.AccountFile, irc.Fold)
+		if err != nil {
+			return nil, fmt.Errorf("accounts: %w", err)
+		}
+		s.accounts = store
+		logger.Printf("account server: %d accounts in %s", store.Len(), cfg.AccountFile)
 	}
 	return s, nil
 }

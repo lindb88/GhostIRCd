@@ -91,11 +91,17 @@ type Client struct {
 	capNegotiating bool
 	caps           map[string]bool          // IRCv3 capabilities enabled (see caps.go)
 	label          atomic.Pointer[labelBuf] // replies to a labeled command (see tags.go)
-	lastActive     time.Time
-	targets        []string  // recent targets, newest first (see checkTarget)
-	nextTarget     time.Time // when the next new target is earned
-	pingSent       bool
-	lag            time.Time
+
+	// Accounts (accounts.go, sasl.go); under s.mu.
+	acctBusy   bool // a REGISTER or SASL request is waiting for an answer
+	saslMech   string
+	saslBuf    strings.Builder
+	saslFails  int
+	lastActive time.Time
+	targets    []string  // recent targets, newest first (see checkTarget)
+	nextTarget time.Time // when the next new target is earned
+	pingSent   bool
+	lag        time.Time
 
 	recvBytes atomic.Int64
 

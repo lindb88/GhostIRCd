@@ -327,7 +327,7 @@ func (l *link) sendHandshake() {
 	s := l.s
 	l.send(s.p10t("", "PASS", l.conf.Password))
 	l.send(s.p10t("", "SERVER", s.cfg.ServerName, "1", strconv.FormatInt(s.created.Unix(), 10),
-		strconv.FormatInt(time.Now().Unix(), 10), "J10", s.numeric+"]]]", "+h6", s.cfg.Description))
+		strconv.FormatInt(time.Now().Unix(), 10), "J10", s.numeric+"]]]", "+h6G", s.cfg.Description))
 }
 
 // handleSafely handles a line, and closes the link rather than let a bug
@@ -467,6 +467,7 @@ func (l *link) serverLine(p []string) {
 	node := &serverNode{
 		name: name, desc: desc, numeric: numeric, hops: 1, start: start, linkTS: linkTS,
 		via: l, uworld: s.isUworld(name), service: strings.Contains(flags, "s"),
+		ghost: strings.Contains(flags, "G"),
 	}
 	s.servers[numeric] = node
 	s.serverNames[name] = node
@@ -486,6 +487,9 @@ func (s *Server) serverIntroLine(n *serverNode) string {
 	flags := "+"
 	if n.service {
 		flags += "s"
+	}
+	if n.ghost {
+		flags += "G"
 	}
 	return s.p10t(n.uplinkNumeric(s), "S", n.name, strconv.Itoa(n.hops+1), strconv.FormatInt(n.start, 10),
 		strconv.FormatInt(n.linkTS, 10), "J10", n.numeric+"]]]", flags, n.desc)

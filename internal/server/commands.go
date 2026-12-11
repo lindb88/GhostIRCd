@@ -22,18 +22,21 @@ var commands map[string]command
 
 func init() {
 	commands = map[string]command{
-		"CAP":     {fn: (*Client).handleCap, minParams: 1, preReg: true},
-		"NICK":    {fn: (*Client).handleNick, preReg: true},
-		"USER":    {fn: (*Client).handleUser, minParams: 4, preReg: true},
-		"PASS":    {fn: (*Client).handlePass, minParams: 1, preReg: true},
-		"PING":    {fn: (*Client).handlePing, preReg: true},
-		"PONG":    {fn: func(*Client, irc.Message) {}, preReg: true},
-		"QUIT":    {fn: (*Client).handleQuit, preReg: true},
-		"MODE":    {fn: (*Client).handleMode, minParams: 1},
-		"MOTD":    {fn: func(c *Client, _ irc.Message) { c.sendMOTD() }},
-		"LUSERS":  {fn: func(c *Client, _ irc.Message) { c.sendLusers() }},
-		"VERSION": {fn: (*Client).handleVersion},
-		"TIME":    {fn: (*Client).handleTime},
+		"CAP":  {fn: (*Client).handleCap, minParams: 1, preReg: true},
+		"NICK": {fn: (*Client).handleNick, preReg: true},
+		"USER": {fn: (*Client).handleUser, minParams: 4, preReg: true},
+		"PASS": {fn: (*Client).handlePass, minParams: 1, preReg: true},
+
+		"AUTHENTICATE": {fn: (*Client).handleAuthenticate, minParams: 1, preReg: true},
+		"REGISTER":     {fn: (*Client).handleRegister, minParams: 3, preReg: true},
+		"PING":         {fn: (*Client).handlePing, preReg: true},
+		"PONG":         {fn: func(*Client, irc.Message) {}, preReg: true},
+		"QUIT":         {fn: (*Client).handleQuit, preReg: true},
+		"MODE":         {fn: (*Client).handleMode, minParams: 1},
+		"MOTD":         {fn: func(c *Client, _ irc.Message) { c.sendMOTD() }},
+		"LUSERS":       {fn: func(c *Client, _ irc.Message) { c.sendLusers() }},
+		"VERSION":      {fn: (*Client).handleVersion},
+		"TIME":         {fn: (*Client).handleTime},
 
 		"JOIN":     {fn: (*Client).handleJoin, minParams: 1},
 		"PART":     {fn: (*Client).handlePart, minParams: 1},

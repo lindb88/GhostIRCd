@@ -28,6 +28,10 @@ Atheme or newserv: try it on a test network first. See
   `away-notify`, `account-notify`, `chghost`, `invite-notify`,
   `echo-message` and `cap-notify`; these work for users on other servers
   and services too
+- Built-in accounts, with no services package needed: IRCv3 `REGISTER`
+  and SASL login (PLAIN, and EXTERNAL with client certificates), kept by
+  one account server and passed to it by the others over TLS links (see
+  [docs/accounts.md](docs/accounts.md))
 - IRCv3 message tags: `message-tags` (message IDs, and client tags such as
   `+typing`, `+draft/reply` and `+draft/react` for typing indicators,
   replies and reactions), `TAGMSG`, `account-tag`, `batch` and
@@ -185,9 +189,9 @@ for it, and classic clients, P10 links and services keep working.
 1. ~~Message foundation~~ (done): message tags, message IDs, `TAGMSG`,
    batches and labeled responses, which carry replies, reactions and
    typing indicators
-2. Accounts built in: registration, login and SASL (PLAIN, and EXTERNAL
-   with client certificates) in the server itself, with no separate
-   services package
+2. ~~Accounts built in~~ (done): registration, login and SASL (PLAIN,
+   and EXTERNAL with client certificates); next, account management
+   (passwords, certificates), nick protection and channel registration
 3. History: chat history and read markers, stored by the server
 4. A web client: a WebSocket listener and a GhostNet browser client
    served by the server

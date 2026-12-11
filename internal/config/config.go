@@ -76,8 +76,10 @@ type Config struct {
 	ThrottlePeriod   time.Duration // quiet time after which the attempts are forgotten
 	PingInterval     time.Duration // idle time before the server sends PING
 	ResolveHostnames bool
-	Ident            bool // ask clients' ident servers (RFC 1413) for their user name
-	Sandbox          bool // restrict the running server where the OS can (OpenBSD)
+	Ident            bool   // ask clients' ident servers (RFC 1413) for their user name
+	Sandbox          bool   // restrict the running server where the OS can (OpenBSD)
+	AccountServer    string // name of the server that keeps the network's accounts; "" for none
+	AccountFile      string // where the account server keeps them
 	NickLen          int
 	SendQ            int // bytes queued to a client before it is dropped
 	RecvQ            int // bytes of unprocessed input before Excess Flood
@@ -232,6 +234,10 @@ func (c *Config) set(key, value, baseDir string) error {
 		c.Ident, err = parseBool(value)
 	case "sandbox":
 		c.Sandbox, err = parseBool(value)
+	case "account-server":
+		c.AccountServer = strings.ToLower(value)
+	case "account-file":
+		c.AccountFile = resolvePath(value, baseDir)
 	case "nicklen":
 		c.NickLen, err = parseInt(value, 9)
 		if err == nil && c.NickLen > 30 {
@@ -301,6 +307,11 @@ func (c *Config) set(key, value, baseDir string) error {
 	return nil
 }
 
+// IsAccountServer says whether this server keeps the network's accounts.
+func (c *Config) IsAccountServer() bool {
+	return c.AccountServer != "" && strings.EqualFold(c.AccountServer, c.ServerName)
+}
+
 // Validate checks that the settings make a usable server.
 func (c *Config) Validate() error {
 	switch {
@@ -322,6 +333,12 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("auto-hidden-host needs cloak-key")
 	case strings.ContainsAny(c.HiddenHostSuffix, " !@*?"):
 		return fmt.Errorf("hidden-host-suffix %q must be a host name", c.HiddenHostSuffix)
+	case c.IsAccountServer() && c.AccountFile == "":
+		return fmt.Errorf("this server is the account-server: set account-file")
+	case c.AccountFile != "" && !c.IsAccountServer():
+		return fmt.Errorf("account-file is only for the account-server (%q is not this server)", c.AccountServer)
+	case strings.ContainsAny(c.AccountServer, " !@*?"):
+		return fmt.Errorf("account-server %q must be a server name", c.AccountServer)
 	}
 	if c.HiddenHostSuffix == "" {
 		c.HiddenHostSuffix = DefaultHiddenSuffix(c.ServerName)

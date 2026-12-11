@@ -47,12 +47,15 @@ from:
 | `OM`, `CM` | operator mode, clear modes | the same |
 | `WA` | wallops | the same |
 | `P`/`O` to `$mask` | message to every user of the servers | the same |
-| `AC` | set or clear a user's account | a uworld server, or a user on one, only |
+| `AC` | set or clear a user's account | a uworld server, or a user on one; or a server, for its own users |
 
 Anything else is dropped, not passed on, logged and shown to operators
 with `+s` (at most one notice per 10 seconds). ircu itself accepts `AC`
-from any server; GhostIRCd only from services, since accounts decide
-who someone is. List the services servers under `uworld`, the same on
+from any server; GhostIRCd only from services, and from a server about
+its own users (which it could already claim in `N … +r account`; this is
+how the built-in accounts reach the network, see
+[accounts.md](accounts.md)). Since accounts decide who someone is, no
+server can set the account of another server's user. List the services servers under `uworld`, the same on
 every server.
 
 A server that is linked can still lie about its own users: it can
@@ -88,6 +91,17 @@ trust, so link only servers you run, and protect them with `tls=yes`,
   registration by those 5 seconds, at the same time as DNS.
 - Flood control, receive and send queues, connection limits per host,
   reconnect throttling and target limits are described in the README.
+
+## Built-in accounts
+
+See [accounts.md](accounts.md). In short: passwords are stored as
+SHA-512 crypt hashes in a file readable by its owner only; requests that
+carry passwords go only over TLS links and only between GhostIRCd
+servers; only the account server's answers (`XS`) are accepted; the
+account server hashes at most two passwords at a time; wrong passwords
+are limited per account (10 in 10 minutes), per connection (5) and
+registrations per host (5 an hour); logins to unknown accounts take as
+long as wrong passwords.
 
 ## Sandboxing
 

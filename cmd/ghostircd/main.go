@@ -78,7 +78,7 @@ func main() {
 		// certificate and G-lines are loaded.
 		policy := sandbox.Paths(
 			[]string{cfg.Path, cfg.MOTDFile, cfg.TLSCert, cfg.TLSKey},
-			[]string{cfg.GlineFile},
+			[]string{cfg.GlineFile, cfg.AccountFile},
 		)
 		if err := sandbox.Apply(policy); err != nil {
 			srv.Shutdown("Server shutting down")
