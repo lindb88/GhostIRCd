@@ -164,7 +164,8 @@ func Parse(r io.Reader, baseDir string) (*Config, error) {
 			key, value = line[:i], line[i+1:]
 		}
 		value = unquote(strings.TrimSpace(value))
-		if value == "" {
+		// A quoted value of only spaces ("   ") is as empty as no value.
+		if strings.TrimSpace(value) == "" {
 			return nil, fmt.Errorf("line %d: %q needs a value", lineNo, key)
 		}
 		if err := cfg.set(strings.ToLower(key), value, baseDir); err != nil {
@@ -331,6 +332,9 @@ func (c *Config) Validate() error {
 // [certfp=FP] [autoconnect=yes] [hosts=IP,CIDR]".
 func parseLink(value string) (Link, error) {
 	fields := strings.Fields(value)
+	if len(fields) == 0 {
+		return Link{}, fmt.Errorf("link: missing server name; write: link NAME password=PW [address=host:port] ...")
+	}
 	l := Link{Name: strings.ToLower(fields[0])}
 	if !strings.Contains(l.Name, ".") || strings.ContainsAny(l.Name, "=@!*?") {
 		return l, fmt.Errorf("link: %q is not a server name; write: link NAME password=PW [address=host:port] ...", fields[0])
@@ -389,6 +393,9 @@ func parseLink(value string) (Link, error) {
 // parseOper reads "name password=HASH certfp=FP hosts=MASK,MASK".
 func parseOper(value string) (Oper, error) {
 	fields := strings.Fields(value)
+	if len(fields) == 0 {
+		return Oper{}, fmt.Errorf("oper: missing name; write: oper NAME password=HASH [certfp=FP] [hosts=user@host,...]")
+	}
 	o := Oper{Name: fields[0]}
 	if strings.ContainsAny(o.Name, "=@!*?") {
 		return o, fmt.Errorf("oper: %q is not a name; write: oper NAME password=HASH [certfp=FP] [hosts=user@host,...]", o.Name)
