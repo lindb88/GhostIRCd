@@ -50,6 +50,33 @@ func Decode(s string) (uint64, bool) {
 	return n, true
 }
 
+// ValidServerNumeric reports whether s is a 2-character server numeric.
+func ValidServerNumeric(s string) bool {
+	_, ok := Decode(s)
+	return ok && len(s) == 2
+}
+
+// ValidClientNumeric reports whether s is a 5-character client numeric.
+func ValidClientNumeric(s string) bool {
+	_, ok := Decode(s)
+	return ok && len(s) == 5
+}
+
+// ValidServerName reports whether name can be a server's name: a host
+// name with at least one dot, at most 63 characters, without wildcards.
+func ValidServerName(name string) bool {
+	if len(name) == 0 || len(name) > 63 || !strings.Contains(name, ".") || name[0] == '.' {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // MaxServerNumeric is the largest 2-character server numeric.
 const MaxServerNumeric = 64*64 - 1
 

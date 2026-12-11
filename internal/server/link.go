@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -232,7 +233,7 @@ func (l *link) run() {
 			s.mu.Lock()
 			l.lastActive = time.Now()
 			l.pingSent = false
-			l.handle(line)
+			l.handleSafely(line)
 			s.mu.Unlock()
 			continue
 		}
@@ -305,6 +306,18 @@ func (l *link) sendHandshake() {
 	l.send(s.p10t("", "PASS", l.conf.Password))
 	l.send(s.p10t("", "SERVER", s.cfg.ServerName, "1", strconv.FormatInt(s.created.Unix(), 10),
 		strconv.FormatInt(time.Now().Unix(), 10), "J10", s.numeric+"]]]", "+h6", s.cfg.Description))
+}
+
+// handleSafely handles a line, and closes the link rather than let a bug
+// triggered by what another server sends bring down the whole server.
+func (l *link) handleSafely(raw string) {
+	defer func() {
+		if r := recover(); r != nil {
+			l.s.log.Printf("panic handling a line from %s: %v\n%s", l.name(), r, debug.Stack())
+			l.close("Protocol error")
+		}
+	}()
+	l.handle(raw)
 }
 
 func (l *link) handle(raw string) {
@@ -412,8 +425,11 @@ func (l *link) serverLine(p []string) {
 	case !(strings.HasPrefix(proto, "J") || strings.HasPrefix(proto, "P")) || !strings.HasSuffix(proto, "10"):
 		l.close("Not a P10 server")
 		return
-	case len(numcap) != 5:
+	case len(numcap) != 5 || !p10.ValidServerNumeric(numcap[:2]):
 		l.close("Bad numeric")
+		return
+	case !p10.ValidServerName(name):
+		l.close("Bad server name")
 		return
 	}
 	numeric := numcap[:2]

@@ -95,8 +95,24 @@ func (s *Server) userLocked(ref string) *Client {
 	return nil
 }
 
+// maxRemoteNickLen is the longest nick taken from another server; other
+// servers may allow longer nicks than this one (up to 30 here).
+const maxRemoteNickLen = 30
+
+// validRemoteUser checks a user from another server: a valid nick, and a
+// user name and host that contain nothing that would break the
+// nick!user@host form.
+func validRemoteUser(nick, user, host string) bool {
+	if !irc.ValidNick(nick, maxRemoteNickLen) || user == "" || len(user) > 64 || host == "" || len(host) > hostLen+8 {
+		return false
+	}
+	return !strings.ContainsAny(user, "!@*?,") && !strings.ContainsAny(host, "!@*?,")
+}
+
+// param is p[i], or "" if there is no such parameter (also for i < 0, as
+// in param(p, len(p)-1) when p is empty).
 func param(p []string, i int) string {
-	if i < len(p) {
+	if i >= 0 && i < len(p) {
 		return p[i]
 	}
 	return ""
@@ -249,7 +265,11 @@ func (s *Server) dispatchLocked(l *link, pl p10.Line, raw string) {
 
 // S name hops start linkts J10 NNccc [+flags] :description
 func (s *Server) inServerLocked(l *link, o origin, p []string) {
-	if o.user != nil || len(p) < 7 || len(p[5]) != 5 {
+	if o.user != nil {
+		return
+	}
+	if len(p) < 7 || len(p[5]) != 5 || !p10.ValidServerNumeric(p[5][:2]) || !p10.ValidServerName(p[0]) {
+		l.close("Protocol error: bad server introduction")
 		return
 	}
 	name, numeric := strings.ToLower(p[0]), p[5][:2]
@@ -322,7 +342,15 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 		return
 	}
 	numeric := p[i+1]
-	if len(numeric) != 5 || numeric[:2] != o.srv.numeric || s.numerics[numeric] != nil {
+	if !p10.ValidClientNumeric(numeric) || numeric[:2] != o.srv.numeric || s.numerics[numeric] != nil {
+		s.refuseLocked(o, "N", "bad or duplicate numeric "+numeric)
+		return
+	}
+	if !validRemoteUser(nick, user, host) {
+		// Such a user would break nick!user@host as local clients see it.
+		// Refuse it, and have it removed on the other side too.
+		s.refuseLocked(o, "N", "invalid nick, user or host for "+numeric)
+		l.send(s.p10t(s.numeric, "D", numeric, s.cfg.ServerName+" (Invalid nick, user or host)"))
 		return
 	}
 	if existing := s.nicks[irc.Fold(nick)]; existing != nil {
@@ -370,7 +398,9 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 func (s *Server) inNickLocked(l *link, o origin, p []string, raw string) {
 	c := o.user
 	nick, ts := param(p, 0), atoi64(param(p, 1))
-	if nick == "" {
+	if !irc.ValidNick(nick, maxRemoteNickLen) {
+		s.refuseLocked(o, "N", "invalid nick "+nick)
+		s.killLocked(c, s.cfg.ServerName, "Invalid nick", nil)
 		return
 	}
 	if ts == 0 {
