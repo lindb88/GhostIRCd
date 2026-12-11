@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/pem"
 	"net"
@@ -170,4 +171,143 @@ func TestPlaintextLinkStillWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "a plaintext link", func() bool { return burstDone(a) && burstDone(b) })
+}
+
+// recorder accepts one connection on a listener and returns every byte
+// it received (decrypted, for a TLS listener) within the time given.
+func recorder(t *testing.T, ln net.Listener) <-chan []byte {
+	t.Helper()
+	got := make(chan []byte, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			got <- nil
+			return
+		}
+		defer c.Close()
+		var all []byte
+		buf := make([]byte, 4096)
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			n, err := c.Read(buf)
+			all = append(all, buf[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		got <- all
+	}()
+	return got
+}
+
+func noPass(t *testing.T, what string, wire []byte) {
+	t.Helper()
+	if strings.Contains(string(wire), "PASS") || strings.Contains(string(wire), linkPass) {
+		t.Errorf("%s: the link password was sent: %q", what, wire)
+	}
+}
+
+func TestCertFPImpliesTLSInConfig(t *testing.T) {
+	fp := strings.Repeat("ab", 32)
+	cfg, err := config.Parse(strings.NewReader("name irc.a.test\nlisten 0.0.0.0:6667\nnumeric 1\n"+
+		"link irc.b.test password=secret123 address=127.0.0.1:1 certfp="+fp+"\n"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Links[0].TLS {
+		t.Error("certfp did not turn TLS on")
+	}
+	if _, err := config.Parse(strings.NewReader("name irc.a.test\nlisten 0.0.0.0:6667\nnumeric 1\n"+
+		"link irc.b.test password=secret123 tls=no certfp="+fp+"\n"), ""); err == nil {
+		t.Error("tls=no with certfp was accepted")
+	}
+}
+
+// A pinned link (certfp, TLS not set: as a config built in code would
+// be) connecting to a plaintext listener speaks TLS first and never sends
+// the password.
+func TestOutgoingPinnedNeverSendsPassInPlaintext(t *testing.T) {
+	for name, edit := range map[string]func(*config.Link){
+		"certfp only": func(l *config.Link) { l.CertFP = strings.Repeat("ab", 32) },
+		"tls=yes":     func(l *config.Link) { l.TLS = true },
+	} {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := recorder(t, ln)
+		b := tlsLeaf(t, ln.Addr().String(), edit)
+		b.connectLink(&b.cfg.Links[0])
+		wire := <-got
+		ln.Close()
+		if len(wire) < 2 || wire[0] != 0x16 || wire[1] != 0x03 {
+			t.Errorf("%s: did not start with a TLS handshake: %q", name, wire)
+		}
+		noPass(t, name, wire)
+	}
+}
+
+// Against a real TLS server whose certificate is not the pinned one, the
+// handshake fails and nothing (no PASS) is sent; with the right pin, PASS
+// arrives, inside TLS.
+func TestOutgoingPinnedSendsPassOnlyAfterVerifiedTLS(t *testing.T) {
+	hub := tlsHub(t, nil) // only for its certificate
+	cert, err := tls.LoadX509KeyPair(hub.cfg.TLSCert, hub.cfg.TLSKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		fp       string
+		wantPass bool
+	}{
+		{"wrong pin", strings.Repeat("cd", 32), false},
+		{"right pin", certFP(t, hub), true},
+	} {
+		ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := recorder(t, ln)
+		b := tlsLeaf(t, ln.Addr().String(), func(l *config.Link) { l.CertFP = tc.fp })
+		b.connectLink(&b.cfg.Links[0])
+		wire := <-got
+		ln.Close()
+		if tc.wantPass {
+			if !strings.HasPrefix(string(wire), "PASS :"+linkPass+"\r\n") {
+				t.Errorf("%s: expected PASS over TLS, got %q", tc.name, wire)
+			}
+		} else {
+			noPass(t, tc.name, wire)
+			if b.locked(func() bool { return len(b.links) > 0 }) {
+				waitFor(t, "the failed link to go", func() bool { return b.locked(func() bool { return len(b.links) == 0 }) })
+			}
+		}
+	}
+}
+
+// A server whose link block pins a certificate must come over TLS: over
+// plaintext it is refused, and we send nothing of our own.
+func TestInboundCertFPRefusesPlaintextWithoutPass(t *testing.T) {
+	a := tlsHub(t, func(c *config.Config) { c.Links[0].CertFP = strings.Repeat("ab", 32) })
+	conn, err := net.Dial("tcp", a.ServerAddrs()[0].String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.Write([]byte("PASS :" + linkPass + "\r\nSERVER irc.b.test 1 1 1 J10 AC]]] +h :B\r\n"))
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var all []byte
+	buf := make([]byte, 1024)
+	for {
+		n, err := conn.Read(buf)
+		all = append(all, buf[:n]...)
+		if err != nil {
+			break
+		}
+	}
+	noPass(t, "inbound", all)
+	if strings.Contains(string(all), "SERVER") || !strings.Contains(string(all), "TLS required") {
+		t.Errorf("reply: %q", all)
+	}
 }

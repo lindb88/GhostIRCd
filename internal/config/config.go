@@ -335,6 +335,7 @@ func parseLink(value string) (Link, error) {
 	if len(fields) == 0 {
 		return Link{}, fmt.Errorf("link: missing server name; write: link NAME password=PW [address=host:port] ...")
 	}
+	tlsOff := false // tls=no given explicitly
 	l := Link{Name: strings.ToLower(fields[0])}
 	if !strings.Contains(l.Name, ".") || strings.ContainsAny(l.Name, "=@!*?") {
 		return l, fmt.Errorf("link: %q is not a server name; write: link NAME password=PW [address=host:port] ...", fields[0])
@@ -355,6 +356,7 @@ func parseLink(value string) (Link, error) {
 			l.Address = v
 		case "tls":
 			l.TLS, err = parseBool(v)
+			tlsOff = err == nil && !l.TLS
 		case "autoconnect":
 			l.AutoConnect, err = parseBool(v)
 		case "certfp":
@@ -378,6 +380,14 @@ func parseLink(value string) (Link, error) {
 		if err != nil {
 			return l, fmt.Errorf("link %s: %s: %v", l.Name, k, err)
 		}
+	}
+	// A pinned certificate only exists over TLS: certfp turns TLS on, both
+	// for connecting and for accepting the link.
+	if l.CertFP != "" {
+		if tlsOff {
+			return l, fmt.Errorf("link %s: certfp needs TLS; remove tls=no", l.Name)
+		}
+		l.TLS = true
 	}
 	switch {
 	case len(l.Password) < 8:

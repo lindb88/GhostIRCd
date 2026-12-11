@@ -83,6 +83,14 @@ type link struct {
 
 func (l *link) linked() bool { return l.state == linkUp }
 
+// needsTLS reports whether a link block allows only TLS: tls=yes, or a
+// pinned certificate (certfp), which can only be checked over TLS. The
+// config parser already turns TLS on for certfp; this holds for links
+// set up any other way too.
+func needsTLS(conf *config.Link) bool {
+	return conf != nil && (conf.TLS || conf.CertFP != "")
+}
+
 func (l *link) name() string {
 	switch {
 	case l.node != nil:
@@ -199,8 +207,15 @@ func (l *link) run() {
 		}
 	}
 	if l.outgoing {
+		// PASS carries the link password: never send it unless the TLS
+		// handshake, with its certificate check, has succeeded where TLS
+		// is required.
 		s.mu.Lock()
-		l.sendHandshake()
+		if needsTLS(l.conf) && !l.tlsOK {
+			l.close("TLS required for " + l.conf.Name + "; not sending the password")
+		} else {
+			l.sendHandshake()
+		}
 		s.mu.Unlock()
 	}
 	go l.pinger()
@@ -407,7 +422,7 @@ func (l *link) serverLine(p []string) {
 	case l.outgoing && conf != l.conf:
 		l.close("Expected " + l.conf.Name + ", got " + name)
 		return
-	case (conf.TLS || conf.CertFP != "") && !l.tlsOK:
+	case needsTLS(conf) && !l.tlsOK:
 		// tls=yes (or a pinned certificate) holds both ways: such a server
 		// may not link over plaintext, and is told so before we send our
 		// own PASS.
@@ -706,7 +721,7 @@ func (s *Server) connectLink(conf *config.Link) error {
 	s.mu.Unlock()
 
 	conn, err := net.DialTimeout("tcp", conf.Address, linkDialTimeout)
-	if err == nil && conf.TLS {
+	if err == nil && needsTLS(conf) {
 		host, _, _ := net.SplitHostPort(conf.Address)
 		tcfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 		if cert := s.cert.Load(); cert != nil {

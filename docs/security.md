@@ -14,7 +14,10 @@ A server may link only if a `link` block names it, and only when:
   use TLS is refused over plaintext, before GhostIRCd sends its own
   password;
 - with `certfp=`, its certificate's SHA-256 fingerprint matches (when it
-  connects here, and when GhostIRCd connects to it);
+  connects here, and when GhostIRCd connects to it). `certfp=` turns TLS
+  on (`tls=no` with it is a configuration error), and GhostIRCd sends its
+  `PASS` on an outgoing link only after the TLS handshake and the
+  fingerprint check have succeeded;
 - when GhostIRCd connects out with TLS and no `certfp`, the certificate
   is verified against the system's certificate authorities;
 - its numeric and name are not already in use.
