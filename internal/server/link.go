@@ -31,6 +31,13 @@ const (
 	linkDialTimeout   = 15 * time.Second
 	connectInterval   = 60 * time.Second
 
+	// P10 lines are at most 512 bytes with CR LF. GhostIRCd never sends
+	// more than maxP10Line before CR LF, and reads lines of up to
+	// maxLinkLine (twice the protocol's limit, so that no valid line is
+	// refused); a server that sends a longer line is disconnected.
+	maxP10Line  = 510
+	maxLinkLine = 1024
+
 	// Unauthenticated incoming server connections (before a valid
 	// SERVER line): each holds three goroutines and a socket for up to
 	// linkHandshakeTime, so they are capped, in all and per host.
@@ -91,6 +98,9 @@ func (l *link) send(line string) {
 	case <-l.done:
 		return
 	default:
+	}
+	if len(line) > maxP10Line {
+		line = line[:maxP10Line] // never pass on more than P10 allows
 	}
 	b := append([]byte(line), '\r', '\n')
 	l.sendMu.Lock()
@@ -194,17 +204,18 @@ func (l *link) run() {
 	}
 	go l.pinger()
 
-	r := bufio.NewReaderSize(l.conn, 8192)
+	// The buffer holds one line at most: a longer one (or data without a
+	// line end) fills it, and the link is closed at once instead of the
+	// rest being read and thrown away.
+	r := bufio.NewReaderSize(l.conn, maxLinkLine)
 	for {
 		select {
 		case <-l.done:
 		default:
 			raw, err := r.ReadSlice('\n')
 			if errors.Is(err, bufio.ErrBufferFull) {
-				for errors.Is(err, bufio.ErrBufferFull) {
-					_, err = r.ReadSlice('\n')
-				}
-				continue
+				l.close(fmt.Sprintf("Line too long (over %d bytes)", maxLinkLine))
+				break
 			}
 			if err != nil {
 				if errors.Is(err, io.EOF) {
@@ -509,64 +520,54 @@ func (s *Server) burstChannelLocked(l *link, ch *Channel) {
 	rank := map[string]int{"": 0, "v": 1, "o": 2, "ov": 3}
 	sort.Slice(entries, func(i, j int) bool { return rank[entries[i].status] < rank[entries[j].status] })
 
+	// Every line stays within P10's 512 bytes (510 before CR LF): the
+	// first carries the modes, further lines repeat only the channel and
+	// TS, and bans come last on lines of their own.
 	ts := strconv.FormatInt(ch.created.Unix(), 10)
-	head := []string{ch.name, ts}
+	base := s.numeric + " B " + ch.name + " " + ts
+	prefix := base
 	if modes, args := ch.modes(true); modes != "+" {
-		head = append(head, modes)
-		head = append(head, args...)
-	}
-	const room = 400
-	line := func(members string, bans string, withHead bool) {
-		params := []string{ch.name, ts}
-		if withHead {
-			params = head
-		}
-		if members != "" {
-			params = append(params, members)
-		}
-		if bans != "" {
-			l.send(s.p10t(s.numeric, "B", append(params, "%"+bans)...))
-			return
-		}
-		l.send(s.p10(s.numeric, "B", params...))
+		prefix += " " + strings.Join(append([]string{modes}, args...), " ")
 	}
 
-	first := true
-	var b strings.Builder
+	var members strings.Builder
 	last := ""
 	for _, e := range entries {
 		tok := e.num
 		if e.status != last {
 			tok += ":" + e.status
-			last = e.status
 		}
-		if b.Len()+len(tok)+1 > room {
-			line(b.String(), "", first)
-			first = false
-			b.Reset()
+		if members.Len() > 0 && len(prefix)+1+members.Len()+1+len(tok) > maxP10Line {
+			l.send(prefix + " " + members.String())
+			prefix = base
+			members.Reset()
 			tok = e.num
 			if e.status != "" {
 				tok += ":" + e.status
 			}
 		}
-		if b.Len() > 0 {
-			b.WriteByte(',')
+		last = e.status
+		if members.Len() > 0 {
+			members.WriteByte(',')
 		}
-		b.WriteString(tok)
+		members.WriteString(tok)
 	}
-	var bans []string
-	size := 0
+	l.send(prefix + " " + members.String())
+
+	var bans strings.Builder
 	for _, bn := range ch.bans {
-		if size+len(bn.mask)+1 > room {
-			line(b.String(), strings.Join(bans, " "), first)
-			first = false
-			b.Reset()
-			bans, size = nil, 0
+		if bans.Len() > 0 && len(base)+3+bans.Len()+1+len(bn.mask) > maxP10Line {
+			l.send(base + " :%" + bans.String())
+			bans.Reset()
 		}
-		bans = append(bans, bn.mask)
-		size += len(bn.mask) + 1
+		if bans.Len() > 0 {
+			bans.WriteByte(' ')
+		}
+		bans.WriteString(bn.mask)
 	}
-	line(b.String(), strings.Join(bans, " "), first)
+	if bans.Len() > 0 {
+		l.send(base + " :%" + bans.String())
+	}
 
 	if ch.topic != "" {
 		l.send(s.p10t(s.numeric, "T", ch.name, ts, strconv.FormatInt(ch.topicAt.Unix(), 10), ch.topic))

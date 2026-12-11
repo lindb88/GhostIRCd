@@ -334,7 +334,7 @@ func (s *Server) inIntroLocked(l *link, o origin, p []string) {
 	c := s.newRemoteClient(o.srv)
 	c.nick, c.num, c.nickTS = nick, numeric, ts
 	c.user, c.realHost, c.host = user, host, host
-	c.realname = p[len(p)-1]
+	c.realname = truncate(p[len(p)-1], realnameLen)
 	c.account = account
 	if ip := p10.DecodeIP(p[i]); ip != nil {
 		if v4 := ip.To4(); v4 != nil {
@@ -701,7 +701,7 @@ func (s *Server) inBurstLocked(l *link, o origin, p []string, raw string) {
 	}
 	if accept {
 		for _, mask := range strings.Fields(banList) {
-			if !ch.hasBan(mask) {
+			if len(mask) <= maxBanLen && !ch.hasBan(mask) {
 				ch.bans = append(ch.bans, ban{mask: mask, setBy: o.srv.name, setAt: time.Now()})
 				changes = append(changes, modeChange{true, 'b', mask})
 			}
@@ -779,7 +779,7 @@ func (s *Server) applyModeStringLocked(ch *Channel, modes string, args []string,
 			}
 		case 'b':
 			mask, ok := next()
-			if !ok {
+			if !ok || len(mask) > maxBanLen {
 				continue
 			}
 			if add && !ch.hasBan(mask) {

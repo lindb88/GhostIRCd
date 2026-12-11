@@ -641,6 +641,9 @@ func (c *Client) handleChannelMode(m irc.Message) {
 				continue
 			}
 			mask := irc.NormalizeMask(arg)
+			if len(mask) > maxBanLen {
+				continue
+			}
 			idx := -1
 			for j, b := range ch.bans {
 				if irc.Equal(b.mask, mask) {
