@@ -81,6 +81,7 @@ type Server struct {
 
 	linkPing        time.Duration // tests shorten these
 	identPort       int           // 0: ident.Port; tests use a fake ident server
+	identTimeout    time.Duration // 0: identTimeout
 	connectInterval time.Duration
 	maxUsers        int
 

@@ -32,17 +32,21 @@ func closedPort(t *testing.T) int {
 	return sa.(*syscall.SockaddrInet4).Port
 }
 
+// An ident server that cannot be reached never holds up registration for
+// longer than the ident timeout, whether the system refuses the
+// connection at once (Linux, usually) or lets it time out (OpenBSD's CI
+// VM does).
 func TestIdentUnreachable(t *testing.T) {
-	// Nothing listens on the port: registration goes on at once.
 	port := closedPort(t)
 	s := newTestServer(t, func(c *config.Config) { c.Ident = true }, func(s *Server) {
 		s.floodLag = 0
 		s.identPort = port
+		s.identTimeout = time.Second
 	})
 	start := time.Now()
 	c := users(t, s, "Noident")[0]
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("registration took %v", d)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("registration took %v with a 1s ident timeout", d)
 	}
 	if u := whoisUser(t, c, "Noident"); u != "~noident" {
 		t.Errorf("user = %q", u)

@@ -481,7 +481,11 @@ func (c *Client) lookupIdent() string {
 	if port == 0 {
 		port = ident.Port
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), identTimeout)
+	timeout := c.s.identTimeout
+	if timeout == 0 {
+		timeout = identTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	user, err := ident.Query(ctx, local, remote, port)
 	if err != nil {
