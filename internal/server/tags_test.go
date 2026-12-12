@@ -197,3 +197,21 @@ func TestTagsFromRemoteUsers(t *testing.T) {
 		t.Errorf("remote message tags = %v", m.Tags)
 	}
 }
+
+// One valid line with large tags costs a few seconds of flood lag, not
+// half a minute: tags are charged far less than message text.
+func TestLargeTagsAreNotAFlood(t *testing.T) {
+	c := &Client{s: &Server{floodLag: 2 * time.Second}, done: make(chan struct{})}
+	start := time.Now()
+	if !c.floodWait(400, 4000) {
+		t.Fatal("floodWait refused")
+	}
+	if lag := c.lag.Sub(start); lag > 10*time.Second || lag < 7*time.Second {
+		t.Errorf("one line with 4000 bytes of tags costs %v of lag; want about 8s (2s + 3s for the text + 3s for the tags)", lag)
+	}
+	c2 := &Client{s: &Server{floodLag: 2 * time.Second}, done: make(chan struct{})}
+	c2.floodWait(480, 0)
+	if lag := c2.lag.Sub(start); lag < 5*time.Second || lag > 7*time.Second {
+		t.Errorf("a 480-byte line without tags costs %v; ircu's rule says 6s", lag)
+	}
+}

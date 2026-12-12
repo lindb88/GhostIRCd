@@ -245,7 +245,13 @@ func (c *Client) run() {
 			}
 			c.lastActive = time.Now()
 			c.pingSent = false
-			if !c.floodWait(len(in.text)) {
+			body, tags := len(in.text), 0
+			if strings.HasPrefix(in.text, "@") {
+				if sp := strings.IndexByte(in.text, ' '); sp > 0 {
+					body, tags = len(in.text)-sp-1, sp+1
+				}
+			}
+			if !c.floodWait(body, tags) {
 				return
 			}
 			c.recvBytes.Add(-int64(len(in.text)))
@@ -266,7 +272,7 @@ func (c *Client) run() {
 
 // floodWait applies the ircu-style lag before a command is handled. It
 // returns false if the client went away while waiting.
-func (c *Client) floodWait(n int) bool {
+func (c *Client) floodWait(body, tags int) bool {
 	now := time.Now()
 	if c.lag.Before(now) {
 		c.lag = now
@@ -275,7 +281,11 @@ func (c *Client) floodWait(n int) bool {
 	if c.s.floodLag == 0 || c.oper {
 		return true
 	}
-	c.lag = c.lag.Add(c.s.floodLag + time.Duration(n/120)*time.Second)
+	// ircu's charge: 2 seconds a line and 1 per 120 bytes, made for lines
+	// of 512 bytes (at most 4 more seconds). IRCv3 tags can add 4094
+	// bytes to a valid line, which at that rate would freeze the client
+	// for half a minute; they cost 1 second per 1024 bytes instead.
+	c.lag = c.lag.Add(c.s.floodLag + time.Duration(body/120)*time.Second + time.Duration(tags/1024)*time.Second)
 	if wait <= 0 {
 		return true
 	}
