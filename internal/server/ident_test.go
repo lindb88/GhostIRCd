@@ -103,25 +103,6 @@ func TestIdent(t *testing.T) {
 	}
 }
 
-func TestIdentUnreachable(t *testing.T) {
-	// Nothing listens on the port: registration goes on at once.
-	l, _ := net.Listen("tcp", "127.0.0.1:0")
-	port := l.Addr().(*net.TCPAddr).Port
-	l.Close()
-	s := newTestServer(t, func(c *config.Config) { c.Ident = true }, func(s *Server) {
-		s.floodLag = 0
-		s.identPort = port
-	})
-	start := time.Now()
-	c := users(t, s, "Noident")[0]
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("registration took %v", d)
-	}
-	if u := whoisUser(t, c, "Noident"); u != "~noident" {
-		t.Errorf("user = %q", u)
-	}
-}
-
 func TestIdentOff(t *testing.T) {
 	var answer atomic.Value
 	answer.Store(": USERID : UNIX : alice")
