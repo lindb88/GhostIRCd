@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"strings"
 
+	"github.com/lindb88/GhostIRCd/internal/accounts"
 	"github.com/lindb88/GhostIRCd/internal/irc"
 )
 
@@ -100,9 +101,25 @@ func (c *Client) handleAuthenticate(m irc.Message) {
 	case "EXTERNAL":
 		op = acctOp{op: opCert, account: string(data), certfp: c.certFP}
 	}
+	// The data was base64, so it can hold any bytes, also ones that no
+	// IRC line can: spaces and line ends, which would change or add lines
+	// on their way to the account server. No account has such a name or
+	// password.
+	if (op.account != "" && !irc.ValidNick(op.account, maxAccountLen)) ||
+		(op.op == opLogin && !accounts.PossiblePassword(op.password)) {
+		c.saslFailedLocked()
+		return
+	}
+	if !s.allowLoginLocked(c) {
+		c.saslFailedLocked()
+		return
+	}
 	c.acctBusy = true
 	s.accountRequestLocked(c, op, func(r acctResult) {
 		c.acctBusy = false
+		if r.ok || r.code != "INVALID_CREDENTIALS" {
+			s.forgetLoginLocked(c)
+		}
 		if !r.ok {
 			c.saslFailedLocked()
 			return

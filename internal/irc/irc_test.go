@@ -171,3 +171,17 @@ func FuzzMatch(f *testing.F) {
 		ValidChannel(s, 200)
 	})
 }
+
+func TestCleanLine(t *testing.T) {
+	for in, want := range map[string]string{
+		"PING :x\r\n":            "PING :x",
+		"PRIVMSG a :b\rQUIT\r\n": "PRIVMSG a :bQUIT",
+		"a\x00b\n":               "ab",
+		"caf\xe9\r!\n":           "caf\xe9!", // Latin-1 stays as it is
+		"\r\n":                   "",
+	} {
+		if got := CleanLine(in); got != want {
+			t.Errorf("CleanLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

@@ -114,7 +114,13 @@ func (l *link) send(line string) {
 		// Cutting a line could change what it says (a ban mask, a target,
 		// a TS), so it is not sent at all. Lines are built to fit, so this
 		// would be a bug: log it.
-		l.s.noteOversize(l.name(), line)
+		l.s.noteBadLine(l.name(), line, fmt.Sprintf("%d bytes long (P10 allows %d)", len(line), maxP10Line))
+		return
+	}
+	if strings.ContainsAny(line, "\r\n\x00") {
+		// It would arrive as more than one line. Nothing should get this
+		// far with a line end in it, so this is a bug too.
+		l.s.noteBadLine(l.name(), line, "with a line end or NUL in it")
 		return
 	}
 	b := append([]byte(line), '\r', '\n')
@@ -248,7 +254,7 @@ func (l *link) run() {
 				}
 				break
 			}
-			line := strings.TrimRight(string(raw), "\r\n")
+			line := irc.CleanLine(string(raw))
 			if line == "" {
 				continue
 			}

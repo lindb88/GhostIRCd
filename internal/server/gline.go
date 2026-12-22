@@ -21,6 +21,10 @@ import (
 
 const maxGlineDuration = 365 * 24 * time.Hour
 
+// maxNetGlineSecs is the longest G-line taken from the network: services
+// use very long ones for permanent bans, but the time must still fit.
+const maxNetGlineSecs = 50 * 365 * 24 * 60 * 60
+
 // maxGlineMask is the longest G-line mask, so that a GL line always fits
 // in P10's 512 bytes with its times and reason.
 const maxGlineMask = 200
@@ -285,6 +289,11 @@ func (s *Server) loadGlines() error {
 			return fmt.Errorf("%s:%d: bad G-line", path, n)
 		}
 		g, err := parseGlineMask(f[0])
+		if errors.Is(err, errBroadMask) {
+			// Taken from the network while running (see inGlineLocked), so
+			// it is taken from the file too.
+			g, err = forceGlineMask(f[0]), nil
+		}
 		exp, err2 := strconv.ParseInt(f[1], 10, 64)
 		set, err3 := strconv.ParseInt(f[2], 10, 64)
 		if err != nil || err2 != nil || err3 != nil {

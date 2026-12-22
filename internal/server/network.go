@@ -164,9 +164,9 @@ func (s *Server) modeLines(source, channel, ts string, changes []modeChange) []s
 	return lines
 }
 
-// noteOversize logs a line that was not sent for being too long, at most
-// once a minute.
-func (s *Server) noteOversize(to, line string) {
+// noteBadLine logs a line that was not sent, and why, at most once a
+// minute. Only its token is logged: the line may hold a password.
+func (s *Server) noteBadLine(to, line, why string) {
 	now := time.Now().Unix()
 	last := s.lastOversizeLog.Load()
 	if now-last < 60 || !s.lastOversizeLog.CompareAndSwap(last, now) {
@@ -176,7 +176,7 @@ func (s *Server) noteOversize(to, line string) {
 	if f := strings.Fields(line); len(f) > 1 {
 		token = f[1]
 	}
-	s.log.Printf("BUG: not sending a %d-byte %s line to %s (P10 allows %d)", len(line), token, to, maxP10Line)
+	s.log.Printf("BUG: not sending a %q line to %s: %s", token, to, why)
 }
 
 // ---- numerics ----

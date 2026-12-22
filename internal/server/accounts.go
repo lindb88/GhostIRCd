@@ -9,6 +9,7 @@ import (
 
 	"github.com/lindb88/GhostIRCd/internal/accounts"
 	"github.com/lindb88/GhostIRCd/internal/irc"
+	"github.com/lindb88/GhostIRCd/internal/p10"
 )
 
 // Built-in accounts (see docs/accounts.md).
@@ -32,6 +33,12 @@ const (
 	acctMaxWaiting     = 32 // queued behind them before TEMPORARILY_UNAVAILABLE
 
 	regAttemptsPerHour = 5 // REGISTER attempts per host (as for connection limits)
+
+	// Failed SASL logins per host. Lower than the account's own limit
+	// (accounts.failLimit), so that one host cannot lock an account's
+	// owner out by guessing wrong on purpose.
+	loginFailsPerHost = 10
+	loginFailWindow   = 10 * time.Minute
 )
 
 // Account operations.
@@ -90,6 +97,12 @@ func (s *Server) accountRequestLocked(c *Client, op acctOp, done func(acctResult
 	}
 	s.acctSeq++
 	reqid := s.numeric + strconv.FormatUint(s.acctSeq, 36)
+	// Not p10t: that would shorten the password to make the line fit.
+	line := p10.Format(s.numeric, "XR", true, node.numeric, reqid, op.op, op.account, orStar(op.email), orStar(op.certfp), op.password)
+	if len(line) > maxP10Line {
+		finish(fail("UNACCEPTABLE_PASSWORD", "The email address and password are too long together"))
+		return
+	}
 	p := &acctPending{c: c, done: finish}
 	p.timer = time.AfterFunc(acctRequestTimeout, func() {
 		s.mu.Lock()
@@ -100,7 +113,7 @@ func (s *Server) accountRequestLocked(c *Client, op acctOp, done func(acctResult
 		}
 	})
 	s.acctPending[reqid] = p
-	node.via.send(s.p10t(s.numeric, "XR", node.numeric, reqid, op.op, op.account, orStar(op.email), orStar(op.certfp), op.password))
+	node.via.send(line)
 }
 
 func orStar(v string) string {
@@ -291,18 +304,64 @@ func (c *Client) handleRegister(m irc.Message) {
 func (s *Server) allowRegisterLocked(c *Client) bool {
 	key := s.hostKey(c.ip)
 	now := time.Now()
-	recent := s.regAttempts[key][:0]
-	for _, t := range s.regAttempts[key] {
-		if now.Sub(t) < time.Hour {
-			recent = append(recent, t)
-		}
-	}
+	recent := recentTimes(s.regAttempts[key], now, time.Hour)
 	if len(recent) >= regAttemptsPerHour && !c.oper {
 		s.regAttempts[key] = recent
 		return false
 	}
 	s.regAttempts[key] = append(recent, now)
 	return true
+}
+
+// allowLoginLocked limits failed SASL logins per host. The attempt counts
+// from the start, so many at once count too; forgetLoginLocked takes it
+// back if it did not fail.
+func (s *Server) allowLoginLocked(c *Client) bool {
+	key := s.hostKey(c.ip)
+	now := time.Now()
+	recent := recentTimes(s.loginFails[key], now, loginFailWindow)
+	if len(recent) >= loginFailsPerHost {
+		s.loginFails[key] = recent
+		return false
+	}
+	s.loginFails[key] = append(recent, now)
+	return true
+}
+
+func (s *Server) forgetLoginLocked(c *Client) {
+	key := s.hostKey(c.ip)
+	if t := s.loginFails[key]; len(t) > 1 {
+		s.loginFails[key] = t[:len(t)-1]
+	} else {
+		delete(s.loginFails, key)
+	}
+}
+
+// recentTimes keeps the times within window of now, in place.
+func recentTimes(times []time.Time, now time.Time, window time.Duration) []time.Time {
+	recent := times[:0]
+	for _, t := range times {
+		if now.Sub(t) < window {
+			recent = append(recent, t)
+		}
+	}
+	return recent
+}
+
+// expireAttemptsLocked forgets hosts whose attempts no longer count.
+func (s *Server) expireAttemptsLocked(now time.Time) {
+	for _, m := range []struct {
+		byHost map[string][]time.Time
+		window time.Duration
+	}{{s.regAttempts, time.Hour}, {s.loginFails, loginFailWindow}} {
+		for key, times := range m.byHost {
+			if recent := recentTimes(times, now, m.window); len(recent) == 0 {
+				delete(m.byHost, key)
+			} else {
+				m.byHost[key] = recent
+			}
+		}
+	}
 }
 
 // ---- XR and XS, between GhostIRCd servers ----

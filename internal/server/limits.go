@@ -108,6 +108,7 @@ func (s *Server) housekeeping() {
 		case now := <-t.C:
 			s.mu.Lock()
 			s.expireGlinesLocked(now)
+			s.expireAttemptsLocked(now)
 			for k, r := range s.hosts {
 				if r.conns <= 0 && now.Sub(r.lastAttempt) > s.cfg.ThrottlePeriod &&
 					!r.nextTarget.After(now.Add(-s.targetDelay*(startTargets-1))) {

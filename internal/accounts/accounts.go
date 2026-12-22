@@ -40,9 +40,10 @@ const (
 	MaxCerts    = 10
 
 	// failLimit wrong passwords within failWindow make an account refuse
-	// logins until the window passes: hashing is slow on purpose, and a
-	// guesser should not get unlimited tries.
-	failLimit  = 10
+	// password logins until the window passes, against guessing from many
+	// hosts at once. One host is stopped long before (the server's own
+	// limit per host), so it cannot use this to lock the owner out.
+	failLimit  = 100
 	failWindow = 10 * time.Minute
 )
 
@@ -139,13 +140,18 @@ func CheckPassword(pw string) error {
 	return nil
 }
 
+// PossiblePassword says whether pw could be an account's password at all.
+// One that could not is refused without hashing it: hashing takes longer
+// the longer the password is.
+func PossiblePassword(pw string) bool { return CheckPassword(pw) == nil }
+
 // checkEmail is deliberately loose: something@domain, no spaces.
 func checkEmail(e string) error {
 	if e == "" {
 		return nil
 	}
 	at := strings.LastIndexByte(e, '@')
-	if len(e) > MaxEmail || at < 1 || at == len(e)-1 || strings.ContainsAny(e, " \t\r\n\x00,:") ||
+	if len(e) > MaxEmail || at < 1 || at == len(e)-1 || strings.ContainsFunc(e, func(r rune) bool { return r <= ' ' || r == 0x7f || r == ',' || r == ':' }) ||
 		!strings.Contains(e[at+1:], ".") {
 		return ErrBadEmail
 	}
@@ -201,6 +207,9 @@ func (s *Store) Register(name, email, password, certfp string) error {
 
 // Login checks a password and returns the account's name as registered.
 func (s *Store) Login(name, password string) (string, error) {
+	if !PossiblePassword(password) {
+		return "", ErrBadPassword
+	}
 	key := s.fold(name)
 	s.mu.Lock()
 	a := s.accounts[key]

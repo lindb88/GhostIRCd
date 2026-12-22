@@ -45,8 +45,9 @@ Atheme or newserv: try it on a test network first. See
   `INVITE`, `LIST` (with `>n`/`<n`)
 - Channel modes `o v b k l i m n t s p`; new channels get `+nt` and the
   creator gets ops; bans are written as full masks (`eve` becomes
-  `eve!*@*`) and match the host name or the IP; an invitation gets past
-  `+i`, `+k`, `+l` and bans, as in ircu
+  `eve!*@*`) and match the host name or the IP; an invitation from
+  an op gets past `+i`, `+k`, `+l` and bans; one from anyone else is only a
+  message
 - `WHO` with ircu's WHOX (`WHO #chan %tnuhaf,123`, numeric 354), which
   QuakeNet bots rely on; `WHOIS`, `AWAY`, `ISON`, `USERHOST`
 - Hidden hosts (`+x`): logged-in users will show as

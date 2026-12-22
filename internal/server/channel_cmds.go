@@ -477,7 +477,11 @@ func (c *Client) handleInvite(m irc.Message) {
 	if !c.checkTarget(target.nick, false, false) {
 		return
 	}
-	target.invites[ch] = struct{}{}
+	// Only an op's invitation gets its user past bans, +i, +k and +l;
+	// anyone else's is just a message.
+	if ch.isOp(c) {
+		target.invites[ch] = struct{}{}
+	}
 	c.numeric(irc.RPL_INVITING, target.nick, ch.name)
 	target.send(c.from("INVITE", target.nick, ch.name))
 	s.inviteNotifyLocked(ch, c, target)

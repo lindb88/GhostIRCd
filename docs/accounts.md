@@ -72,9 +72,14 @@ Logged-in users show their account in WHOIS (330), in `account-tag` and
 - Hashing is slow on purpose, so the account server hashes at most two
   passwords at a time and turns requests away (`TEMPORARILY_UNAVAILABLE`)
   when more than 32 are waiting.
-- After 10 wrong passwords within 10 minutes, an account refuses logins
-  until the 10 minutes have passed. This also means a stranger can keep
-  someone out for that long; it is the usual trade-off against guessing.
+- Each host (counted as for connection limits) may fail 10 logins within
+  10 minutes; after that its SASL logins are refused without asking the
+  account server.
+- After 100 wrong passwords within 10 minutes, from any hosts, an account
+  refuses passwords until the 10 minutes have passed. One host cannot reach
+  this, so it cannot keep the owner out; someone with ten or more hosts
+  still can, for that long. `EXTERNAL` (a certificate) keeps working.
+- A password over 300 characters is refused without hashing it.
 - A connection is closed after 5 failed SASL attempts.
 - Each host (counted as for connection limits) may try 5 registrations an
   hour.

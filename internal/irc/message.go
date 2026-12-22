@@ -127,6 +127,25 @@ func (m Message) String() string {
 	return b.String()
 }
 
+// CleanLine takes the line end off a line as read up to its LF, and any CR
+// or NUL inside it. IRC allows neither there, and software that takes a
+// lone CR as a line end (many clients and servers do) would read the rest
+// as a line of its own.
+func CleanLine(line string) string {
+	line = strings.TrimRight(line, "\r\n")
+	if !strings.ContainsAny(line, "\r\x00") {
+		return line
+	}
+	// Byte by byte: the text need not be UTF-8.
+	b := make([]byte, 0, len(line))
+	for i := 0; i < len(line); i++ {
+		if line[i] != '\r' && line[i] != 0 {
+			b = append(b, line[i])
+		}
+	}
+	return string(b)
+}
+
 func parseTags(s string) map[string]string {
 	tags := make(map[string]string)
 	for _, kv := range strings.Split(s, ";") {

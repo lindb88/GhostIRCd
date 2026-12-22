@@ -161,3 +161,21 @@ func TestOpenRejectsBadFiles(t *testing.T) {
 		}
 	}
 }
+
+// Hashing gets slower with length, so a password no account can have is
+// refused before it.
+func TestImpossiblePasswordIsNotHashed(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "accounts.json"), strings.ToLower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for i := 0; i < 1000; i++ {
+		if _, err := s.Login("nobody", strings.Repeat("a", MaxPassword+1)); err == nil {
+			t.Fatal("logged in")
+		}
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("1000 such logins took %v", d)
+	}
+}

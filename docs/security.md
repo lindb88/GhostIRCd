@@ -71,6 +71,11 @@ trust, so link only servers you run, and protect them with `tls=yes`,
 - Client lines: 512 bytes plus 8191 for IRCv3 tags; longer lines get
   417 and are discarded, and a client that sends more than 64 KiB
   without a line end is disconnected.
+- A CR or NUL inside a line, from a client or a server, is removed: IRC
+  allows neither, and other software may take a lone CR as a line end.
+- SASL data is base64 and can hold any bytes, so the account name must be a
+  valid nick and the password a possible one before anything is passed on.
+  As a last guard, a line with a line end in it is never sent to a server.
 - Server lines: at most 512 bytes with CR LF, as P10 says; a server that
   sends a longer line, or data without a line end, is disconnected. So a
   line relayed from one server to another is always passed on unchanged.
@@ -99,8 +104,8 @@ SHA-512 crypt hashes in a file readable by its owner only; requests that
 carry passwords go only over TLS links and only between GhostIRCd
 servers; only the account server's answers (`XS`) are accepted; the
 account server hashes at most two passwords at a time; wrong passwords
-are limited per account (10 in 10 minutes), per connection (5) and
-registrations per host (5 an hour); logins to unknown accounts take as
+are limited per host (10 in 10 minutes), per account (100 in 10 minutes), per
+connection (5) and registrations per host (5 an hour); logins to unknown accounts take as
 long as wrong passwords.
 
 ## Sandboxing

@@ -66,6 +66,7 @@ type Server struct {
 	acctPending map[string]*acctPending // requests to the account server, by reqid
 	acctSeq     uint64
 	regAttempts map[string][]time.Time // REGISTER attempts, by hostKey
+	loginFails  map[string][]time.Time // failed SASL logins, by hostKey
 	nextClient  int
 
 	pendingLinks       int            // incoming server connections not yet linked
@@ -124,6 +125,7 @@ func New(cfg *config.Config, logger *log.Logger) (*Server, error) {
 		acctSem:     make(chan struct{}, acctWorkers),
 		acctPending: make(map[string]*acctPending),
 		regAttempts: make(map[string][]time.Time),
+		loginFails:  make(map[string][]time.Time),
 
 		pendingByHost:     make(map[string]int),
 		maxPendingLinks:   maxPendingLinks,

@@ -341,7 +341,7 @@ func (c *Client) reader(lines chan<- inLine) {
 			}
 			in.tooLong = true
 		} else {
-			in.text = strings.TrimRight(string(raw), "\r\n")
+			in.text = irc.CleanLine(string(raw))
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {

@@ -1058,7 +1058,9 @@ func (s *Server) inInviteLocked(l *link, o origin, p []string, raw string) {
 		return
 	}
 	if ch := s.channelLocked(p[1]); ch != nil {
-		t.invites[ch] = struct{}{}
+		if ch.isOp(o.user) || o.user.service || o.srv.uworld {
+			t.invites[ch] = struct{}{}
+		}
 		s.inviteNotifyLocked(ch, o.user, t)
 	}
 	t.send(irc.Message{Source: o.display(), Command: "INVITE", Params: []string{t.nick, p[1]}})
@@ -1102,6 +1104,7 @@ func (s *Server) inGlineLocked(l *link, o origin, p []string, raw string) {
 		if secs <= 0 {
 			return
 		}
+		secs = min(secs, maxNetGlineSecs)
 		now := time.Now()
 		g.reason = truncate(param(p, len(p)-1), topicLen)
 		g.setBy = o.name()
